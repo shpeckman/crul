@@ -78,6 +78,7 @@ s.websocket(url).receive(timeout: 5.seconds) # => String | Bytes | Nil (nil once
 - Header with empty value sends an empty header (`Name;`); user headers replace impersonated defaults of the same name.
 - Each `Session` owns one background thread; each `WebSocket` owns another. Close them.
 - The streaming block's response is closed when the block returns; reading `body_io` afterwards fails. Leaving the block early cancels the transfer.
+- `WebSocket#close(code, message)` sends unsendable codes (1004-1006, 1015, unassigned, outside 1000-4999) as 1011 `InternalServerError` and cuts the reason to 123 bytes on a UTF-8 boundary.
 - `WebSocket#close` blocks up to 5 s waiting for the peer's close frame and drops data frames received meanwhile. `close_code` is `nil` while open, the peer's code after close, `AbnormalClosure` (1006) if the peer dropped or timed out; a close frame without status gives `NoStatusReceived` (1005). Peer dropping after our close is not an error.
 - `WebSocket#run` blocks until close; call `close` from a handler or another fiber. Messages from `run` handlers are dispatched on the calling fiber.
 - Cookies without a domain (set via `cookies:` option or `jar["k"] = "v"`) go to every host. Response cookies are domain/path scoped; cookies set during redirects are kept. `discard_cookies: true` leaves the jar untouched.

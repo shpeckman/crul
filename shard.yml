@@ -1,5 +1,5 @@
 name: curl_impersonate
-version: 0.1.5
+version: 0.1.6
 
 description: |
   HTTP client that impersonates browser TLS, HTTP/2 and HTTP/3 fingerprints,

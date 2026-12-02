@@ -30,6 +30,20 @@ describe CurlImpersonate::WebSocket do
     end
   end
 
+  it "replaces close codes that may not be sent and truncates the reason on a character boundary" do
+    CurlImpersonate::Session.open do |session|
+      ws = session.websocket(TestServer.ws_url)
+      ws.close(CurlImpersonate::WebSocket::CloseCode::NoStatusReceived, "é" * 70)
+      ws.close_code.should eq CurlImpersonate::WebSocket::CloseCode::InternalServerError
+      ws.close_reason.should eq "é" * 61
+    end
+    CurlImpersonate::Session.open do |session|
+      ws = session.websocket(TestServer.ws_url)
+      ws.close(70_000)
+      ws.close_code.should eq CurlImpersonate::WebSocket::CloseCode::InternalServerError
+    end
+  end
+
   it "reports an abnormal closure when the peer does not answer the close" do
     timeout = CurlImpersonate::WebSocket.close_timeout
     CurlImpersonate::WebSocket.close_timeout = 200.milliseconds

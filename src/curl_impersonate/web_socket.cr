@@ -201,7 +201,10 @@ module CurlImpersonate
     # Sends a close frame with *code* and *message*, waits up to five seconds for the peer's
     # close frame and closes the connection.
     #
-    # *message* is truncated to 123 bytes. Does nothing when the connection is already closed.
+    # *message* is truncated to at most 123 bytes without splitting a character. A *code* that
+    # may not be sent (such as `CloseCode::NoStatusReceived`, `CloseCode::AbnormalClosure` or
+    # a value outside 1000-4999) is replaced by `CloseCode::InternalServerError`. Does nothing
+    # when the connection is already closed.
     def close(code : CloseCode | Int = CloseCode::NormalClosure, message : String = "") : Nil
       sender = Sender.new(WebSocket.close_payload(code, message), CLOSE)
       begin
@@ -532,10 +535,28 @@ module CurlImpersonate
 
     # Returns the payload of a close frame with *code* and *message*, truncated to fit.
     protected def self.close_payload(code : CloseCode | Int, message : String) : Bytes
+      status = code.to_i
+      # RFC 6455 section 7.4: 1004-1006, 1015 and the unassigned ranges must not be sent.
+      status = CloseCode::InternalServerError.value unless sendable?(status)
       payload = IO::Memory.new
-      payload.write_bytes(code.to_i.to_u16, IO::ByteFormat::BigEndian)
-      payload.write(message.to_slice[0, Math.min(message.bytesize, MAX_CLOSE_MESSAGE)])
+      payload.write_bytes(status.to_u16, IO::ByteFormat::BigEndian)
+      payload.write(message.to_slice[0, utf8_prefix(message, MAX_CLOSE_MESSAGE)])
       payload.to_slice
+    end
+
+    private def self.sendable?(status : Int) : Bool
+      (1000..1003).includes?(status) || (1007..1014).includes?(status) || (3000..4999).includes?(status)
+    end
+
+    # Returns the byte size of the longest prefix of *text* that fits in *limit* bytes without
+    # splitting a character.
+    private def self.utf8_prefix(text : String, limit : Int32) : Int32
+      return text.bytesize if text.bytesize <= limit
+      size = limit
+      while size > 0 && text.byte_at(size) & 0xC0 == 0x80
+        size -= 1
+      end
+      size
     end
 
     # Returns the code and reason of a close frame payload.

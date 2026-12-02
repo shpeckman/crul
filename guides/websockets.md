@@ -33,7 +33,7 @@ end
 
 A message larger than `max_message_size` (4 MiB by default) closes the connection with `CloseCode::MessageTooBig` and raises `WebSocketError`.
 
-`WebSocket#close` waits up to five seconds for the peer's close frame; messages arriving in the meantime are dropped. `#close_code` and `#close_reason` then hold what the peer sent: `CloseCode::NoStatusReceived` for a close frame without status, `CloseCode::AbnormalClosure` when the connection ended without a close frame. `#close_code` is `nil` while the connection is open.
+`WebSocket#close` waits up to five seconds for the peer's close frame; messages arriving in the meantime are dropped. `#close_code` and `#close_reason` then hold what the peer sent: `CloseCode::NoStatusReceived` for a close frame without status, `CloseCode::AbnormalClosure` when the connection ended without a close frame. `#close_code` is `nil` while the connection is open. The reason is cut to 123 bytes on a character boundary; a code that may not be sent, such as `NoStatusReceived`, `AbnormalClosure` or one outside 1000-4999, is sent as `CloseCode::InternalServerError`.
 
 `WebSocket#terminate` drops the connection at once without a close handshake; `#close_code` becomes `CloseCode::AbnormalClosure` unless the peer's close frame already arrived.
 
