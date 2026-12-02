@@ -6,7 +6,7 @@ module CurlImpersonate
   #
   # Options given to `.new` apply to every request; the same options given to a request
   # override them for that request, except `headers`, `params`, `cookies`, `proxies` and
-  # `curl_options`, which are merged. See the README for the list of options.
+  # `curl_options`, which are merged. See `guides/requests.md` for the list of options.
   #
   # ```
   # CurlImpersonate::Session.open(impersonate: "chrome", base_url: "https://example.com") do |session|

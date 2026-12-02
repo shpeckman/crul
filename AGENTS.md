@@ -1,6 +1,6 @@
 # curl_impersonate — agent guide
 
-Crystal HTTP client that impersonates browser TLS/HTTP2/HTTP3 fingerprints (port of Python curl_cffi, on libcurl-impersonate). Module `CurlImpersonate`. README.md documents the public API in full.
+Crystal HTTP client that impersonates browser TLS/HTTP2/HTTP3 fingerprints (port of Python curl_cffi, on libcurl-impersonate). Module `CurlImpersonate`. README.md is an overview; `guides/` documents the public API in full (requests.md has the options table).
 
 ## Install and require
 
@@ -30,7 +30,7 @@ s.websocket(url) # => CurlImpersonate::WebSocket, then on_message/send/run/close
 s.websocket(url).receive(timeout: 5.seconds) # => String | Bytes | Nil (nil once closed), no handlers needed
 ```
 
-- Request methods: `get post put patch delete head options trace query request websocket`; every option of the README table can be passed per session or per request.
+- Request methods: `get post put patch delete head options trace query request websocket`; every option of the `guides/requests.md` table can be passed per session or per request.
 - Session-only: `Session.new(max_clients: n)` caps concurrent connections. Websocket-only: `websocket(url, max_message_size: bytes)` (default 4 MiB).
 - Options beyond the basics: `proxies: {"https" => url, "all://host" => url}` (lookup `scheme://host`, `all://host`, `scheme`, `all`; not together with `proxy`), `trust_env` (default true: libcurl honors `*_proxy` env vars), `interface`, `dns` (String or Array), `doh_url`, `referer`, `max_recv_speed` (bytes/s), `cert` (path, `{cert, key}` or `{cert, key, password}`), `accept_encoding`, `default_encoding` (default "utf-8"), `quote` (default `""`: percent-encode invalid URL characters; String adds characters to encode; `false` leaves URL untouched), `discard_cookies`, `cache`.
 - `cache: CurlImpersonate::FileCache.new(path, expires: span, methods: {"GET"}, ignored_params: [...])` or `cache: 1.hour` (FileCache in `Dir.tempdir/curl_impersonate_cache`). Custom store: subclass `CurlImpersonate::Cache`, implement `get(key) : Entry?`, `set(key, entry)`, `delete(key)`, `clear`; `Cache#key(method, url, body)` gives a request's key.
