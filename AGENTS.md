@@ -58,6 +58,7 @@ s.websocket(url) # => CurlImpersonate::WebSocket, then on_message/send/run/close
 - Header with empty value sends an empty header (`Name;`); user headers replace impersonated defaults of the same name.
 - Each `Session` owns one background thread; each `WebSocket` owns another. Close them.
 - The streaming block's response is closed when the block returns; reading `body_io` afterwards fails. Leaving the block early cancels the transfer.
+- `WebSocket#close` blocks up to 5 s waiting for the peer's close frame and drops data frames received meanwhile. `close_code` is `nil` while open, the peer's code after close, `AbnormalClosure` (1006) if the peer dropped or timed out; a close frame without status gives `NoStatusReceived` (1005). Peer dropping after our close is not an error.
 - `WebSocket#run` blocks until close; call `close` from a handler or another fiber. Messages from `run` handlers are dispatched on the calling fiber.
 - Cookies without a domain (set via `cookies:` option or `jar["k"] = "v"`) go to every host.
 - Only Linux release binaries are fetched; no Windows/macOS support.

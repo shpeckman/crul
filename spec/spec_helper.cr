@@ -14,7 +14,13 @@ module TestServer
   end
 
   private def self.start : String
-    sockets = HTTP::WebSocketHandler.new do |ws, _|
+    sockets = HTTP::WebSocketHandler.new do |ws, context|
+      if context.request.path == "/ws-mute"
+        # Delays the reply to a close frame past the client's close timeout.
+        ws.on_close { sleep 1.second }
+      else
+        ws.on_close { |code, message| ws.close(code, message) }
+      end
       ws.on_message { |message| ws.send("echo:#{message}") }
       ws.on_binary { |bytes| ws.send(bytes) }
       ws.on_ping { |payload| ws.send("pinged:#{payload}") }

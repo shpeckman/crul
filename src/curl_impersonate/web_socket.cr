@@ -36,11 +36,9 @@ module CurlImpersonate
 
     private record Frame, flags : Int32, data : Bytes
 
-    # Returns the close code sent by the peer, once its close frame has been dispatched.
-    getter close_code : CloseCode?
-
-    # Returns the close reason sent by the peer, once its close frame has been dispatched.
-    getter close_reason : String?
+    # :nodoc:
+    # How long `#close` waits for the peer's close frame.
+    class_property close_timeout : Time::Span = 5.seconds
 
     @on_message : (String ->)?
     @on_binary : (Bytes ->)?
@@ -58,6 +56,8 @@ module CurlImpersonate
     @commands = Deque(->).new
     @stopped = false
     @opened = Channel(Exception?).new(1)
+    @close_code : CloseCode?
+    @close_reason : String?
 
     # Connection thread only.
     @sends = Deque(Sender).new
@@ -65,6 +65,9 @@ module CurlImpersonate
     @control = IO::Memory.new
     @buffer = Bytes.new(MAX_FRAME)
     @closing = false
+    @close_sent = false
+    @close_received = false
+    @close_deadline : Time::Instant?
     @wake_read : Int32
     @wake_write : Int32
     @context : Fiber::ExecutionContext::Isolated
@@ -139,7 +142,8 @@ module CurlImpersonate
       raise error if error
     end
 
-    # Sends a close frame with *code* and *message* and closes the connection.
+    # Sends a close frame with *code* and *message*, waits up to five seconds for the peer's
+    # close frame and closes the connection.
     #
     # *message* is truncated to 123 bytes. Does nothing when the connection is already closed.
     def close(code : CloseCode | Int = CloseCode::NormalClosure, message : String = "") : Nil
@@ -161,6 +165,17 @@ module CurlImpersonate
 
     def closed? : Bool
       @lock.synchronize { @stopped }
+    end
+
+    # Returns the close code sent by the peer, or `CloseCode::AbnormalClosure` when the
+    # connection ended without one; `nil` while the connection is open.
+    def close_code : CloseCode?
+      @lock.synchronize { @close_code }
+    end
+
+    # Returns the close reason sent by the peer; `nil` while the connection is open.
+    def close_reason : String?
+      @lock.synchronize { @close_reason }
     end
 
     private def transmit(payload : Bytes, flags : Int32) : Nil
@@ -201,10 +216,7 @@ module CurlImpersonate
       data = frame.data
       flags = frame.flags
       if flags & CLOSE != 0
-        code = data.size >= 2 ? CloseCode.new(IO::ByteFormat::BigEndian.decode(UInt16, data[0, 2]).to_i32) : CloseCode::NoStatusReceived
-        reason = data.size > 2 ? String.new(data[2..]) : ""
-        @close_code = code
-        @close_reason = reason
+        code, reason = WebSocket.close_status(data)
         @on_close.try &.call(code, reason)
       elsif flags & PING != 0
         @on_ping.try &.call(String.new(data))
@@ -227,13 +239,15 @@ module CurlImpersonate
       end
       @opened.send(nil)
       socket = @curl.getinfo(Info::ACTIVESOCKET).as(Int64).to_i32
-      until @closing && @sends.empty?
+      loop do
         run_commands
         flush_sends
-        break if @closing && @sends.empty?
-        receive_frames unless @lock.synchronize { @reader_blocked }
-        break if @lock.synchronize { @finished }
-        wait(socket)
+        break if closed_cleanly?
+        receive_frames if readable?
+        break if closed_cleanly? || @lock.synchronize { @finished }
+        timeout = close_wait_ms
+        break if timeout == 0
+        wait(socket, timeout)
       end
     rescue ex
       @lock.synchronize { @error ||= ex }
@@ -251,8 +265,31 @@ module CurlImpersonate
       while sender = @sends.first?
         return unless sender.advance(self)
         @sends.shift
+        start_close_wait if sender.close?
         sender.reply.send(nil)
       end
+    end
+
+    private def start_close_wait : Nil
+      @close_sent = true
+      @close_deadline = Time.instant + WebSocket.close_timeout
+    end
+
+    private def closed_cleanly? : Bool
+      @close_sent && @close_received
+    end
+
+    # Frames are read while the inbox has room, and always while closing so that the peer's
+    # close frame is seen even when `#close` is called from a handler.
+    private def readable? : Bool
+      @closing || !@lock.synchronize { @reader_blocked }
+    end
+
+    # Milliseconds left to wait for the peer's close frame, or -1 when not closing.
+    private def close_wait_ms : Int32
+      deadline = @close_deadline
+      return -1 unless deadline
+      (deadline - Time.instant).total_milliseconds.ceil.to_i.clamp(0, Int32::MAX)
     end
 
     private def receive_frames : Nil
@@ -262,7 +299,7 @@ module CurlImpersonate
         code = LibCurl.ws_recv(@curl.handle, @buffer, @buffer.size, pointerof(received), pointerof(meta))
         return if transient?(code)
         if code.got_nothing?
-          finish(WebSocketClosed.new("Connection closed by peer", code))
+          finish(@close_sent ? nil : WebSocketClosed.new("Connection closed by peer", code))
           return
         end
         raise Error.from(code, @curl.error_message, "receive WebSocket frame") unless code.ok?
@@ -273,15 +310,22 @@ module CurlImpersonate
         next unless frame.bytesleft == 0 && flags & CONT == 0
         data = buffer.to_slice.dup
         buffer.clear
+        next if @closing && flags & CLOSE == 0
         return if deliver(Frame.new(flags, data))
       end
     end
 
     # Queues *frame* for `#run`; returns `true` when reading must stop.
     private def deliver(frame : Frame) : Bool
-      if frame.flags & CLOSE != 0 && !@closing
+      if frame.flags & CLOSE != 0
+        @sends << Sender.new(frame.data[0, Math.min(frame.data.size, 2)], CLOSE) unless @closing
         @closing = true
-        @sends << Sender.new(frame.data[0, Math.min(frame.data.size, 2)], CLOSE)
+        @close_received = true
+        code, reason = WebSocket.close_status(frame.data)
+        @lock.synchronize do
+          @close_code = code
+          @close_reason = reason
+        end
       end
       blocked = @lock.synchronize do
         @inbox << frame
@@ -306,21 +350,27 @@ module CurlImpersonate
       end
     end
 
-    private def wait(socket : Int32) : Nil
+    private def wait(socket : Int32, timeout : Int32) : Nil
       events = 0_i16
-      events |= LibPoll::POLLIN unless @lock.synchronize { @reader_blocked }
+      events |= LibPoll::POLLIN if readable?
       events |= LibPoll::POLLOUT unless @sends.empty?
       fds = uninitialized LibPoll::Pollfd[2]
       fds[0] = LibPoll::Pollfd.new(fd: socket, events: events, revents: 0)
       fds[1] = LibPoll::Pollfd.new(fd: @wake_read, events: LibPoll::POLLIN, revents: 0)
-      LibPoll.poll(fds.to_unsafe, 2, -1)
+      LibPoll.poll(fds.to_unsafe, 2, timeout)
       drain = uninitialized UInt8[64]
       while LibC.read(@wake_read, drain.to_unsafe, drain.size) > 0
       end
     end
 
     private def shutdown : Nil
-      @lock.synchronize { @stopped = true }
+      @lock.synchronize do
+        @stopped = true
+        unless @close_code
+          @close_code = CloseCode::AbnormalClosure
+          @close_reason = ""
+        end
+      end
       run_commands
       closed = WebSocketClosed.new("WebSocket is closed")
       @sends.each &.reply.send(closed)
@@ -342,6 +392,12 @@ module CurlImpersonate
       @curl.handle
     end
 
+    # Returns the code and reason of a close frame payload.
+    protected def self.close_status(data : Bytes) : {CloseCode, String}
+      return {CloseCode::NoStatusReceived, ""} if data.size < 2
+      {CloseCode.new(IO::ByteFormat::BigEndian.decode(UInt16, data[0, 2]).to_i32), String.new(data[2..])}
+    end
+
     # One outgoing message, split into frames of at most `MAX_FRAME` bytes.
     private class Sender
       getter reply = Channel(Exception?).new(1)
@@ -351,6 +407,10 @@ module CurlImpersonate
       @started = false
 
       def initialize(@data : Bytes, @flags : Int32)
+      end
+
+      def close? : Bool
+        @flags & CLOSE != 0
       end
 
       # Sends what the socket accepts; returns `true` when the message is complete.

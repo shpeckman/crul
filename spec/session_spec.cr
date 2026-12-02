@@ -60,6 +60,23 @@ describe CurlImpersonate::Session do
     jar_session.try &.close
   end
 
+  it "deletes cookies by name" do
+    jar_session = CurlImpersonate::Session.new(base_url: TestServer.address)
+    jar_session.get("/set-cookie")
+    jar_session.cookies << HTTP::Cookie.new("sid", "other", path: "/", domain: ".example.com")
+    jar_session.cookies << HTTP::Cookie.new("keep", "1", path: "/", domain: ".example.com")
+    jar_session.cookies["sid"] = "manual"
+    jar_session.cookies.count(&.name.==("sid")).should eq 3
+    jar_session.cookies.delete("sid")
+    jar_session.cookies["sid"]?.should be_nil
+    jar_session.cookies.to_h.should eq({"keep" => "1"})
+    echo(jar_session.get("/echo"))["headers"]["Cookie"]?.should be_nil
+    jar_session.get("/set-cookie")
+    jar_session.cookies["sid"].should eq "abc"
+  ensure
+    jar_session.try &.close
+  end
+
   it "follows redirects" do
     response = session.get("/redirect")
     response.url.should end_with "/echo"

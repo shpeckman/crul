@@ -84,7 +84,8 @@ module CurlImpersonate
 
     private def stored : Array(HTTP::Cookie)
       lines = @driver.exec { @driver.cookie_handle.getinfo(Info::COOKIELIST).as(Array(String)) }
-      lines.compact_map { |line| CookieJar.parse_netscape(line) }
+      now = Time.utc
+      lines.compact_map { |line| CookieJar.parse_netscape(line).try { |cookie| cookie unless cookie.expires.try(&.< now) } }
     end
 
     # Returns the cookie of a Netscape cookie-file line, as libcurl reads and writes them.

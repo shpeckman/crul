@@ -185,6 +185,8 @@ ws.run
 
 `WebSocket#run` dispatches messages until the connection closes. `#send`, `#ping`, `#pong` and `#close` may be called from any fiber. libcurl answers pings automatically.
 
+`WebSocket#close` waits up to five seconds for the peer's close frame; messages arriving in the meantime are dropped. `#close_code` and `#close_reason` then hold what the peer sent, or `CloseCode::AbnormalClosure` when the connection ended without a close frame.
+
 ### Errors
 
 All errors inherit `CurlImpersonate::Error`; `Error#code` is the libcurl result code.
