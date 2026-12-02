@@ -27,9 +27,13 @@ s = CurlImpersonate::Session.new(**options); ...; s.close        # must close
 s.request("PATCH", url, json: data)
 s.get(url) { |response| IO.copy(response.body_io, io) }          # streaming
 s.websocket(url) # => CurlImpersonate::WebSocket, then on_message/send/run/close
+s.websocket(url).receive(timeout: 5.seconds) # => String | Bytes | Nil (nil once closed), no handlers needed
 ```
 
-- Request methods: `get post put patch delete head options request websocket`; every option of the README table can be passed per session or per request.
+- Request methods: `get post put patch delete head options trace query request websocket`; every option of the README table can be passed per session or per request.
+- Session-only: `Session.new(max_clients: n)` caps concurrent connections. Websocket-only: `websocket(url, max_message_size: bytes)` (default 4 MiB).
+- Options beyond the basics: `proxies: {"https" => url, "all://host" => url}` (lookup `scheme://host`, `all://host`, `scheme`, `all`; not together with `proxy`), `trust_env` (default true: libcurl honors `*_proxy` env vars), `interface`, `dns` (String or Array), `doh_url`, `referer`, `max_recv_speed` (bytes/s), `cert` (path, `{cert, key}` or `{cert, key, password}`), `accept_encoding`, `default_encoding` (default "utf-8"), `quote` (default `""`: percent-encode invalid URL characters; String adds characters to encode; `false` leaves URL untouched), `discard_cookies`, `cache`.
+- `cache: CurlImpersonate::FileCache.new(path, expires: span, methods: {"GET"}, ignored_params: [...])` or `cache: 1.hour` (FileCache in `Dir.tempdir/curl_impersonate_cache`). Custom store: subclass `CurlImpersonate::Cache`, implement `get(key) : Entry?`, `set(key, entry)`, `delete(key)`, `clear`; `Cache#key(method, url, body)` gives a request's key.
 - Body args are mutually exclusive by precedence: `json` > `form` > `body` > `multipart`.
 - `impersonate:` accepts a target string (`CurlImpersonate::TARGETS`, aliases in `TARGET_ALIASES`), the name of a stored fingerprint, or a `CurlImpersonate::Fingerprint` (JSON::Serializable, curl_cffi fingerprint field names).
 - Stored fingerprints: `fingerprints.json` (curl_cffi format) in `$IMPERSONATE_CONFIG_DIR` | `$XDG_CONFIG_HOME/impersonate` | `~/.config/impersonate`; `Fingerprint#save(name)`, `.load(name)`, `.load?`, `.stored`, `.delete`, `#differences(other)`.
@@ -41,12 +45,19 @@ s.websocket(url) # => CurlImpersonate::WebSocket, then on_message/send/run/close
 
 ## Command line
 
-`shards build` → `bin/curl_impersonate fingerprint capture BROWSER [-n NAME] [--headed] | serve NAME [-b ADDR] [-p PORT] [-H HOST] | import NAME FILE... | tls-client PROFILE... | wreq PLATFORM PROFILE... | list | show NAME | rm NAME... | verify NAME...` (`-t SECONDS` timeout, default 60). Exit 0 ok, 1 failure or unverified, 2 usage. `tls-client`/`wreq` need `tls-client-capture` / `wreq-capture` on PATH, built from the shard's `tools/tls-client` (Go) and `tools/wreq` (Rust).
+`shards build` → `bin/curl_impersonate`:
+
+- `METHOD URL [ITEM...]` (get post put patch delete head options trace query), HTTPie items: `Name:Value` header, `Name;` empty header, `k==v` query, `k=v` data (JSON string; form field with `--form`), `k:=json` raw JSON, `k@path` file (multipart; bare `@path` → field `file`), `+k=v` cookie. URL without scheme → https (http for a port ≠ 443); `:8080/x` → `http://localhost:8080/x`. Flags: `-j/--json` (default), `-f/--form`, `--multipart`, `--headers`, `--body`, `-v`, `-q`, `-p/--print HBhb`, `-d/--download`, `-o/--output FILE`, `-a/--auth USER:PASS`, `-i/--impersonate TARGET` (default chrome), `--proxy`, `--timeout SECONDS`, `--no-verify`, `--no-follow`, `--max-redirects N`, `--http1.1|--http2|--http3|--http3-only`.
+- `run FILE [--no-session] [flags]`: sends `.http` file requests (`###` separators, `[METHOD] URL [HTTP/x]`, headers, blank line, body; `#`/`//` comments; `< path` include relative to the file; `> ...` handler lines ignored), one shared session by default.
+- `doctor`: versions, platform, fingerprint store path and count.
+- `fingerprint capture BROWSER [-n NAME] [--headed] | serve NAME [-b ADDR] [-p PORT] [-H HOST] | import NAME FILE... | tls-client PROFILE... | wreq PLATFORM PROFILE... | list | show NAME | rm NAME... | verify NAME...` (`-t SECONDS` timeout, default 60); the `fingerprint` prefix may be omitted. `tls-client`/`wreq` need `tls-client-capture` / `wreq-capture` on PATH, built from the shard's `tools/tls-client` (Go) and `tools/wreq` (Rust).
+- Exit 0 ok, 1 failed request, 4xx/5xx response or unverified fingerprint, 2 usage. Errors print `Error: <message>` on stderr.
 
 ## Outputs
 
-- `Response`: `status_code`, `status`, `status_message`, `headers` (HTTP::Headers, final response only), `body` (charset-decoded String), `body_bytes`, `body_io`, `json`, `json(T)`, `cookies`, `url`, `http_version`, `redirect_count`, `redirect_url`, `elapsed`, `primary_ip`, `success?`, `redirect?`, `raise_for_status`.
-- `Session#cookies` → `CookieJar` (`[]`, `[]?`, `[]=`, `<<`, `delete`, `clear`, `to_h`, Enumerable(HTTP::Cookie)).
+- `Response`: `status_code`, `status`, `status_message`, `headers` (HTTP::Headers, final response only), `body` (decoded with `encoding`), `encoding` (charset or `default_encoding`; settable), `body_bytes`, `body_io`, `json`, `json(T)`, `cookies`, `url`, `http_version`, `history` (Array(Response), one per redirect hop: status, headers, url, no body), `redirect_count`, `redirect_url`, `elapsed`, `primary_ip`, `primary_port`, `local_ip`, `local_port`, `download_size`, `upload_size`, `header_size`, `request_size`, `success?`, `redirect?`, `raise_for_status`.
+- `Session#cookies` → `CookieJar`, Enumerable(HTTP::Cookie) scoped by domain and path: `[]`, `[]?`, `get(name, domain = nil, path = nil)`, `[]=` (no domain), `set(name, value, domain = nil, path = "/", *, secure, http_only, expires)`, `<<(HTTP::Cookie)`, `update(Hash | Enumerable(HTTP::Cookie))`, `delete(name, domain = nil, path = nil)`, `clear(domain = nil, path = nil)`, `to_h(domain = nil, path = nil)`.
+- `WebSocket`: `on_open`, `on_message`, `on_binary`, `on_ping`, `on_pong`, `on_close(code, reason)`, `on_error(exception)`, `send(String | Bytes)`, `send_json(value)`, `ping`, `pong`, `run`, `receive(timeout = nil)`, `close(code, message)`, `closed?`, `close_code`, `close_reason`.
 
 ## Errors
 
@@ -55,7 +66,8 @@ s.websocket(url) # => CurlImpersonate::WebSocket, then on_message/send/run/close
 - `ImpersonateError`: unknown target (`Impersonating <target> is not supported`), malformed ja3/akamai/perk, `Fingerprint not found: <name>`, invalid fingerprint store or TrackMe document.
 - `Capture#fingerprint`/`#browser` raise `TimeoutError` (`No capture of <name> within <span>: n of m connections`); `Capture.find_browser` raises `ArgumentError` (`Browser not found`).
 - `HTTPError` (`#response`): only with `raise_for_status: true` or `Response#raise_for_status`; message `<code> Client Error: <reason> for url: <url>` (Server Error for 5xx).
-- `WebSocketError`: handshake failure; `WebSocketClosed`: send after close, peer dropped without close frame.
+- `WebSocketError`: handshake failure, message over `max_message_size` (connection closed with `MessageTooBig`); `WebSocketClosed`: send after close, peer dropped without close frame; `WebSocketTimeout`: `receive(timeout:)` got no message in time (`No WebSocket message received in time`).
+- `CookieConflict` (`There are multiple cookies with name <name>`): `jar[name]`/`get(name)` matched several domains/paths with different values; pass domain/path.
 - Using a closed session raises `Error` ("Session is closed").
 
 ## Gotchas
@@ -67,5 +79,8 @@ s.websocket(url) # => CurlImpersonate::WebSocket, then on_message/send/run/close
 - The streaming block's response is closed when the block returns; reading `body_io` afterwards fails. Leaving the block early cancels the transfer.
 - `WebSocket#close` blocks up to 5 s waiting for the peer's close frame and drops data frames received meanwhile. `close_code` is `nil` while open, the peer's code after close, `AbnormalClosure` (1006) if the peer dropped or timed out; a close frame without status gives `NoStatusReceived` (1005). Peer dropping after our close is not an error.
 - `WebSocket#run` blocks until close; call `close` from a handler or another fiber. Messages from `run` handlers are dispatched on the calling fiber.
-- Cookies without a domain (set via `cookies:` option or `jar["k"] = "v"`) go to every host.
+- Cookies without a domain (set via `cookies:` option or `jar["k"] = "v"`) go to every host. Response cookies are domain/path scoped; cookies set during redirects are kept. `discard_cookies: true` leaves the jar untouched.
+- Cache: only methods in `Cache#methods` (GET by default), non-streamed, with no `IO`/multipart body; only 2xx/3xx stored; `expires` zero = never expires. Cached hits update the jar and honor `raise_for_status`.
+- `WebSocket`: read with either `run` or `receive`, from one fiber at a time.
+- `quote` defaults to percent-encoding characters a URL may not contain (spaces → `%20`); pass `quote: false` to send URLs verbatim.
 - Only Linux release binaries are fetched; no Windows/macOS support.

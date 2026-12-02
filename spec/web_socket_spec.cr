@@ -58,3 +58,46 @@ describe CurlImpersonate::WebSocket do
     end
   end
 end
+
+describe "CurlImpersonate::WebSocket messages" do
+  it "receives messages one at a time" do
+    CurlImpersonate::Session.open do |session|
+      ws = session.websocket(TestServer.ws_url)
+      ws.send("hi")
+      ws.receive.should eq "echo:hi"
+      ws.send(Bytes[1, 2, 3])
+      ws.receive.should eq Bytes[1, 2, 3]
+      ws.send_json({"a" => 1})
+      ws.receive(timeout: 5.seconds).should eq %(echo:{"a":1})
+      expect_raises(CurlImpersonate::WebSocketTimeout) { ws.receive(timeout: 100.milliseconds) }
+      ws.close
+      ws.receive.should be_nil
+    end
+  end
+
+  it "calls on_open when run starts" do
+    CurlImpersonate::Session.open do |session|
+      ws = session.websocket(TestServer.ws_url)
+      received = [] of String
+      ws.on_open { ws.send("first") }
+      ws.on_message do |message|
+        received << message
+        ws.close
+      end
+      ws.run
+      received.should eq ["echo:first"]
+    end
+  end
+
+  it "closes the connection when a message exceeds max_message_size" do
+    CurlImpersonate::Session.open do |session|
+      ws = session.websocket(TestServer.ws_url, max_message_size: 8)
+      errors = [] of Exception
+      ws.on_error { |error| errors << error }
+      ws.send("too long for the limit")
+      expect_raises(CurlImpersonate::WebSocketError, /max_message_size/) { ws.run }
+      errors.size.should eq 1
+      ws.close_code.should eq CurlImpersonate::WebSocket::CloseCode::MessageTooBig
+    end
+  end
+end

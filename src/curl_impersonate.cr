@@ -4,12 +4,14 @@ require "./curl_impersonate/errors"
 require "./curl_impersonate/impersonate"
 require "./curl_impersonate/fingerprint"
 require "./curl_impersonate/fingerprint_store"
+require "./curl_impersonate/url_quote"
 require "./curl_impersonate/options"
 require "./curl_impersonate/multipart"
 require "./curl_impersonate/curl"
 require "./curl_impersonate/driver"
 require "./curl_impersonate/streams"
 require "./curl_impersonate/response"
+require "./curl_impersonate/cache"
 require "./curl_impersonate/cookie_jar"
 require "./curl_impersonate/web_socket"
 require "./curl_impersonate/session"
@@ -29,7 +31,7 @@ require "./curl_impersonate/session"
 module CurlImpersonate
   VERSION = {{ `shards version #{__DIR__}`.chomp.stringify }}
 
-  {% for method in %w(get post put patch delete head options) %}
+  {% for method in %w(get post put patch delete head options trace query) %}
     # Sends a {{method.upcase.id}} request to *url* and returns the response.
     #
     # Accepts the arguments of `Session#request`.

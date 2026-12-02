@@ -41,6 +41,7 @@ module CurlImpersonate
     @on_header : (Bytes ->)?
     @on_read : (Bytes -> Int32)?
     @on_done : (Code ->)?
+    @on_start : (->)?
     @callback_error : Exception?
     @closed = false
 
@@ -191,7 +192,7 @@ module CurlImpersonate
       LibCurl.easy_reset(@handle)
       release_resources
       @on_body = @on_header = @on_read = nil
-      @on_done = nil
+      @on_done = @on_start = nil
       install_callbacks
       self
     end
@@ -203,7 +204,7 @@ module CurlImpersonate
       LibCurl.easy_cleanup(@handle)
       release_resources
       @on_body = @on_header = @on_read = nil
-      @on_done = nil
+      @on_done = @on_start = nil
     end
 
     def closed? : Bool
@@ -273,8 +274,23 @@ module CurlImpersonate
     protected def on_done(&@on_done : Code ->) : Nil
     end
 
+    # The block runs on the transfer thread before the transfer starts.
+    protected def on_start(&@on_start : ->) : Nil
+    end
+
+    # Runs the start hook; returns `false` when it failed and the transfer must not run.
+    protected def start : Bool
+      @on_start.try &.call
+      true
+    rescue ex
+      @callback_error = ex
+      false
+    end
+
     protected def done(code : Code) : Nil
       @on_done.try &.call(code)
+    rescue ex
+      @callback_error ||= ex
     end
 
     protected def mime=(mime : Multipart::Handle) : Nil

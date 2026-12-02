@@ -4,6 +4,7 @@ require "../src/curl_impersonate"
 
 module TestServer
   class_getter address : String = start
+  @@hits = Atomic(Int32).new(0)
 
   def self.url(path : String = "/") : String
     "#{address}#{path}"
@@ -34,8 +35,9 @@ module TestServer
   private def self.handle(context : HTTP::Server::Context) : Nil
     request = context.request
     response = context.response
-    case request.path
-    when "/echo"
+    # A proxied request names the absolute URL.
+    case URI.parse(request.resource).path
+    when "/echo", "/scoped/echo"
       response.content_type = "application/json"
       {
         method:  request.method,
@@ -46,8 +48,20 @@ module TestServer
     when "/set-cookie"
       response.cookies << HTTP::Cookie.new("sid", "abc", path: "/")
       response.print "ok"
+    when "/scoped/set-cookie"
+      response.cookies << HTTP::Cookie.new("scoped", "1", path: "/scoped")
+      response.print "ok"
+    when "/expire-cookie"
+      response.cookies << HTTP::Cookie.new("sid", "", path: "/", expires: Time.unix(0))
+      response.print "ok"
     when "/redirect"
       response.redirect("/echo")
+    when "/chain"
+      response.cookies << HTTP::Cookie.new("hop", "1", path: "/")
+      response.redirect("/redirect")
+    when "/count"
+      response.cookies << HTTP::Cookie.new("counted", "1", path: "/")
+      response.print @@hits.add(1) + 1
     when "/status"
       response.status_code = request.query_params["code"].to_i
     when "/big"

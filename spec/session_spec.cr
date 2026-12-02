@@ -1,3 +1,4 @@
+require "file_utils"
 require "./spec_helper"
 
 private def echo(response : CurlImpersonate::Response) : JSON::Any
@@ -128,5 +129,128 @@ end
 describe CurlImpersonate do
   it "sends one-off requests" do
     CurlImpersonate.get(TestServer.url("/echo")).status_code.should eq 200
+  end
+end
+
+describe "CurlImpersonate::Session options" do
+  session = CurlImpersonate::Session.new(base_url: TestServer.address)
+  echo = ->(response : CurlImpersonate::Response) { JSON.parse(response.body) }
+
+  it "reports transfer details and redirect history" do
+    response = session.get("/chain")
+    response.url.should end_with "/echo"
+    response.history.map(&.status_code).should eq [302, 302]
+    response.history.first.url.should end_with "/chain"
+    response.history.first.headers["Location"].should eq "/redirect"
+    response.primary_port.should be > 0
+    response.local_port.should be > 0
+    response.header_size.should be > 0
+    response.download_size.should eq response.body_bytes.size
+    session.cookies["hop"].should eq "1"
+  end
+
+  it "sends trace and query requests" do
+    echo.call(session.trace("/echo"))["method"].should eq "TRACE"
+    json = echo.call(session.query("/echo", body: "q=1"))
+    json["method"].should eq "QUERY"
+    json["body"].should eq "q=1"
+  end
+
+  it "applies referer, accept_encoding and default_encoding" do
+    response = session.get("/echo", referer: "https://example.com/", accept_encoding: "gzip", default_encoding: "iso-8859-1")
+    headers = echo.call(response)["headers"]
+    headers["Referer"].should eq "https://example.com/"
+    headers["Accept-Encoding"].should eq "gzip"
+    response.encoding.should eq "iso-8859-1"
+  end
+
+  it "quotes request URLs" do
+    echo.call(session.get("/echo?q=a b"))["query"].should eq "q=a%20b"
+    echo.call(session.get("/echo?q=a,b", quote: ","))["query"].should eq "q=a%2Cb"
+  end
+
+  it "selects proxies by scheme and host" do
+    proxied = CurlImpersonate::Session.new(proxies: {"http" => TestServer.address})
+    JSON.parse(proxied.get("http://example.invalid/echo").body)["method"].should eq "GET"
+    response = proxied.get("http://example.invalid/echo", proxies: {"all://example.invalid" => TestServer.address, "http" => "http://127.0.0.1:1"})
+    response.status_code.should eq 200
+  ensure
+    proxied.try &.close
+  end
+
+  it "limits concurrent connections" do
+    limited = CurlImpersonate::Session.new(base_url: TestServer.address, max_clients: 1)
+    results = Channel(Int32).new
+    3.times { spawn { results.send(limited.get("/echo").status_code) } }
+    Array.new(3) { results.receive }.should eq [200, 200, 200]
+  ensure
+    limited.try &.close
+  end
+end
+
+describe CurlImpersonate::CookieJar do
+  it "scopes cookies by domain and path" do
+    CurlImpersonate::Session.open(base_url: TestServer.address) do |session|
+      session.get("/scoped/set-cookie")
+      session.cookies.get("scoped", path: "/scoped").should eq "1"
+      session.cookies.get("scoped", path: "/").should be_nil
+      JSON.parse(session.get("/echo").body)["headers"]["Cookie"]?.should be_nil
+      JSON.parse(session.get("/scoped/echo").body)["headers"]["Cookie"].should eq "scoped=1"
+    end
+  end
+
+  it "raises on conflicting names and picks by domain" do
+    CurlImpersonate::Session.open do |session|
+      session.cookies.set("id", "1", domain: "a.example")
+      session.cookies.set("id", "2", domain: "b.example")
+      expect_raises(CurlImpersonate::CookieConflict) { session.cookies["id"] }
+      session.cookies.get("id", domain: "a.example").should eq "1"
+      session.cookies.delete("id", domain: "a.example")
+      session.cookies["id"].should eq "2"
+      session.cookies.clear(domain: "b.example")
+      session.cookies["id"]?.should be_nil
+    end
+  end
+
+  it "updates, discards and expires cookies" do
+    CurlImpersonate::Session.open(base_url: TestServer.address) do |session|
+      session.cookies.update({"a" => "1"})
+      session.cookies.update([HTTP::Cookie.new("b", "2", domain: "127.0.0.1")])
+      session.cookies.to_h.should eq({"b" => "2", "a" => "1"})
+      session.get("/set-cookie", discard_cookies: true)
+      session.cookies["sid"]?.should be_nil
+      session.get("/set-cookie")
+      session.cookies["sid"].should eq "abc"
+      session.get("/expire-cookie")
+      session.cookies["sid"]?.should be_nil
+    end
+  end
+end
+
+describe CurlImpersonate::FileCache do
+  it "answers repeated requests from the cache until they expire" do
+    directory = File.tempname("curl_impersonate_cache")
+    cache = CurlImpersonate::FileCache.new(directory, expires: 1.second)
+    CurlImpersonate::Session.open(base_url: TestServer.address, cache: cache) do |session|
+      first = session.get("/count").body
+      session.cookies.clear
+      session.get("/count").body.should eq first
+      session.cookies["counted"].should eq "1"
+      session.get("/count", params: {"x" => "1"}).body.should_not eq first
+      session.post("/count").body.should_not eq first
+      Dir.children(directory).size.should eq 2
+      sleep 1.1.seconds
+      session.get("/count").body.should_not eq first
+      cache.clear
+      Dir.children(directory).should be_empty
+    end
+  ensure
+    FileUtils.rm_rf(directory) if directory
+  end
+
+  it "ignores the named query parameters" do
+    cache = CurlImpersonate::FileCache.new(File.tempname("curl_impersonate_cache"), ignored_params: ["ts"])
+    cache.key("get", "http://a/x?ts=1&b=2").should eq cache.key("GET", "http://a/x?b=2&ts=3#top")
+    cache.key("GET", "http://a/x?b=2").should_not eq cache.key("GET", "http://a/x?b=3")
   end
 end

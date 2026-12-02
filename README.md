@@ -36,7 +36,7 @@ response.json["ja3n_hash"] # => "..."
 
 ### Sessions
 
-A `Session` keeps cookies, connections and TLS sessions between requests. Options given to `Session.new` apply to every request; the same options given to a request override them for that request, except `headers`, `params`, `cookies` and `curl_options`, which are merged.
+A `Session` keeps cookies, connections and TLS sessions between requests. Options given to `Session.new` apply to every request; the same options given to a request override them for that request, except `headers`, `params`, `cookies`, `proxies` and `curl_options`, which are merged. Request methods: `get`, `post`, `put`, `patch`, `delete`, `head`, `options`, `trace`, `query`, and `request(method, url)` for any other.
 
 ```crystal
 CurlImpersonate::Session.open(impersonate: "safari", base_url: "https://example.com") do |session|
@@ -46,7 +46,7 @@ CurlImpersonate::Session.open(impersonate: "safari", base_url: "https://example.
 end
 ```
 
-A session without a block must be closed with `Session#close`. Requests block only the calling fiber; one session serves many fibers at once.
+A session without a block must be closed with `Session#close`. Requests block only the calling fiber; one session serves many fibers at once. `Session.new(max_clients: 10)` caps the connections open at once; further requests wait for a free one.
 
 ### Request bodies
 
@@ -81,13 +81,26 @@ session.post("/upload", multipart: form)
 | `headers`          | `Hash(String, String)`, `HTTP::Headers`     | none       | Request headers; they replace impersonated headers of the same name, and an empty value sends an empty header |
 | `cookies`          | `Hash(String, String)`                      | none       | Cookies; on a session they seed the jar |
 | `auth`             | `{String, String}`                          | none       | User name and password for basic authentication |
-| `proxy`            | `String`                                    | none       | Proxy URL (`http://`, `https://`, `socks5://`, `socks5h://`, ...) |
+| `proxy`            | `String`                                    | none       | Proxy URL (`http://`, `https://`, `socks5://`, `socks5h://`, ...) for every request |
+| `proxies`          | `Hash(String, String)`                      | none       | Proxy per target, keyed `"scheme://host"`, `"all://host"`, `"scheme"` or `"all"`, first match in that order; excludes `proxy` |
 | `proxy_auth`       | `{String, String}`                          | none       | Proxy user name and password |
+| `trust_env`        | `Bool`                                      | `true`     | Uses the `http_proxy`, `https_proxy`, `all_proxy` and `no_proxy` environment variables when no proxy is given |
 | `timeout`          | `Time::Span`                                | 30 seconds | Whole-transfer timeout; for streamed responses, the connect timeout and the longest stall |
 | `connect_timeout`  | `Time::Span`                                | none       | Connect timeout |
 | `follow_redirects` | `Bool`                                      | `true`     | Follows redirects |
 | `max_redirects`    | `Int32`                                     | 30         | Maximum redirects to follow |
 | `verify`           | `Bool`, `String`                            | `true`     | Verifies certificates; a `String` is the path of a CA bundle |
+| `cert`             | `String`, `{cert, key}`, `{cert, key, password}` | none  | Client certificate: PEM file path, with a separate key file and the key's password |
+| `interface`        | `String`                                    | none       | Network interface, local IP address or host name to send from |
+| `dns`              | `String`, `Array(String)`                   | system's   | DNS servers (`"1.1.1.1"`, `"[::1]:53"`) |
+| `doh_url`          | `String`                                    | none       | DNS-over-HTTPS resolver URL |
+| `referer`          | `String`                                    | none       | `Referer` header |
+| `max_recv_speed`   | `Int`                                       | none       | Download limit in bytes per second |
+| `accept_encoding`  | `String`                                    | see below  | `Accept-Encoding` header and the encodings decoded |
+| `default_encoding` | `String`                                    | `"utf-8"`  | Charset of `Response#body` when the response names none |
+| `quote`            | `String`, `Bool`                            | `""`       | Percent-encodes characters URLs may not contain; the characters of a `String` are encoded as well; `false` sends the URL as given |
+| `discard_cookies`  | `Bool`                                      | `false`    | Keeps the session's cookie jar unchanged by responses |
+| `cache`            | `Cache`, `Time::Span`                       | none       | Response cache; a `Time::Span` is a `FileCache` whose entries expire after it |
 | `http_version`     | `HttpVersion`                               | target's   | HTTP version to use |
 | `retry`            | `Int32`, `Retry`                            | 0          | Retries of requests that fail with a `RequestError` |
 | `raise_for_status` | `Bool`                                      | `false`    | Raises `HTTPError` for 4xx and 5xx responses |
@@ -96,7 +109,24 @@ session.post("/upload", multipart: form)
 ```crystal
 retry = CurlImpersonate::Retry.new(3, delay: 500.milliseconds, jitter: 100.milliseconds, backoff: :exponential)
 session = CurlImpersonate::Session.new(impersonate: "chrome", retry: retry, raise_for_status: true)
+session.get("https://example.com", proxies: {"https" => "socks5h://127.0.0.1:9050", "all://intranet" => "http://gw:3128"})
 ```
+
+`accept_encoding` defaults to `gzip, deflate, br, zstd`, except when impersonating a `Fingerprint` whose headers lack `Accept-Encoding`.
+
+### Caching
+
+The `cache` option answers repeated requests from stored responses. A request is looked up by method, URL and body when its method is in `Cache#methods` (`GET` by default); a 2xx or 3xx response is stored. Streamed requests and requests with an `IO` or multipart body bypass the cache. Cookies of a cached response go to the session's jar, and `raise_for_status` applies as usual.
+
+```crystal
+cache = CurlImpersonate::FileCache.new("/tmp/http-cache", expires: 1.hour, ignored_params: ["utm_source"])
+session = CurlImpersonate::Session.new(cache: cache)
+session.get("https://example.com/feed")   # sent and stored
+session.get("https://example.com/feed?utm_source=x") # from the cache
+cache.clear
+```
+
+`FileCache` keeps one JSON file per entry, in `Dir.tempdir/curl_impersonate_cache` by default. `expires: Time::Span.zero` (the default) keeps entries forever. Other stores subclass `CurlImpersonate::Cache` and implement `get`, `set`, `delete` and `clear` over `Cache::Entry` values; `Cache#key(method, url, body)` returns the key of a request.
 
 ### Impersonation targets
 
@@ -161,7 +191,56 @@ end
 
 ### Command line
 
-`shards build` builds `bin/curl_impersonate`:
+`shards build` builds `bin/curl_impersonate`. It sends requests in the style of HTTPie:
+
+```
+curl_impersonate get example.com/api q==1 X-Token:abc
+curl_impersonate post :8080/users name=bob age:=30 +session=xyz
+curl_impersonate post example.com/upload --form title=report file@report.pdf
+curl_impersonate get example.com/big.iso -o big.iso
+```
+
+| Item          | Meaning |
+| ------------- | ------- |
+| `Name:Value`  | Header |
+| `Name;`       | Header with an empty value |
+| `name==value` | Query parameter |
+| `name=value`  | Data field: a JSON string, or a form field with `--form` |
+| `name:=json`  | Raw JSON field |
+| `name@path`   | File upload, sent as multipart; `@path` uses the field name `file` |
+| `+name=value` | Cookie |
+
+Methods: `get`, `post`, `put`, `patch`, `delete`, `head`, `options`, `trace`, `query`. A URL without a scheme gets `https`, or `http` when it names a port other than 443; `:8080/path` means `http://localhost:8080/path`. Data fields are sent as a JSON object unless `--form` or `--multipart` is given.
+
+| Option | Effect |
+| ------ | ------ |
+| `-j`, `--json` / `-f`, `--form` / `--multipart` | Body encoding of data fields |
+| `--headers`, `--body`, `-v`, `--verbose`, `-q`, `--quiet` | Prints response headers, response body, everything, nothing |
+| `-p`, `--print HBhb` | Prints request headers (`H`), request body (`B`), response headers (`h`), response body (`b`); default `hb` on a terminal, else `b` |
+| `-d`, `--download` / `-o`, `--output FILE` | Saves the body to the file the response names, or to `FILE` |
+| `-a`, `--auth USER:PASSWORD` | Basic authentication |
+| `-i`, `--impersonate TARGET` | Target or stored fingerprint (default `chrome`) |
+| `--proxy URL`, `--timeout SECONDS`, `--no-verify`, `--no-follow`, `--max-redirects N` | Transport options |
+| `--http1.1`, `--http2`, `--http3`, `--http3-only` | HTTP version |
+
+`curl_impersonate run FILE` sends the requests of an `.http` file, blocks separated by `###`, in one session (`--no-session` for one each), with the same options:
+
+```http
+### Log in
+POST https://example.com/login
+Content-Type: application/json
+
+{"user": "me"}
+
+### Fetch the account; the session keeps the login cookie
+GET https://example.com/account
+```
+
+A request line is `[METHOD] URL [HTTP-version]`; lines starting with `#` or `//` are comments; `< path` includes a file, relative to the `.http` file, into the body; response handler lines (`> ...`) end the body and are ignored.
+
+`curl_impersonate doctor` prints the Crystal, libcurl and shard versions, the platform and the fingerprint store location. Request commands exit with 1 when a request fails or the response is 4xx or 5xx, and with 2 on usage errors.
+
+Fingerprint commands:
 
 ```
 curl_impersonate fingerprint capture BROWSER [-n NAME] [--headed]
@@ -188,7 +267,11 @@ response.json(MyType)   # any JSON::Serializable type
 response.cookies        # cookies set by this response
 response.url            # final URL after redirects
 response.http_version   # => CurlImpersonate::HttpVersion::V2
+response.history        # one Response per redirect, with status, headers and URL
+response.encoding       # charset used by #body; assignable
 response.elapsed
+response.primary_ip     # also primary_port, local_ip, local_port
+response.download_size  # also upload_size, header_size, request_size
 response.raise_for_status
 ```
 
@@ -206,18 +289,23 @@ An `IO` passed as `body` is uploaded in chunks as it is read.
 
 ### Cookies
 
-`Session#cookies` is a `CookieJar`:
+`Session#cookies` is a `CookieJar`. Cookies set by responses are kept per domain and path, and sent only to matching requests:
 
 ```crystal
-session.cookies["token"] = "abc"
-session.cookies["token"]?    # => "abc"
-session.cookies << HTTP::Cookie.new("lang", "en", domain: "example.com")
-session.cookies.each { |cookie| puts cookie.name }
-session.cookies.delete("token")
-session.cookies.clear
+jar = session.cookies
+jar["token"] = "abc"                                   # no domain: sent to every host
+jar["token"]?                                          # => "abc"
+jar.set("lang", "en", "example.com", "/docs", secure: true)
+jar << HTTP::Cookie.new("theme", "dark", domain: "example.com")
+jar.update({"a" => "1", "b" => "2"})
+jar.get("sid", "example.com")                          # value for one domain
+jar.to_h("example.com")                                # => {"lang" => "en", ...}
+jar.delete("sid", "example.com")
+jar.clear("example.com")                               # one domain; clear without arguments empties the jar
+jar.each { |cookie| puts "#{cookie.domain} #{cookie.path} #{cookie.name}" }
 ```
 
-Cookies without a domain are sent to every host.
+`jar[name]` and `jar.get(name)` raise `CookieConflict` when the name has different values for several domains or paths; pass the domain and path to choose. Cookies set while following redirects are kept. `discard_cookies: true` leaves the jar unchanged by a request.
 
 ### WebSockets
 
@@ -233,7 +321,19 @@ ws.send("hello")
 ws.run
 ```
 
-`WebSocket#run` dispatches messages until the connection closes. `#send`, `#ping`, `#pong` and `#close` may be called from any fiber. libcurl answers pings automatically.
+`WebSocket#run` calls `on_open`, then dispatches messages until the connection closes; on failure it calls `on_error` before raising. `#send`, `#send_json`, `#ping`, `#pong` and `#close` may be called from any fiber. libcurl answers pings automatically.
+
+Without handlers, read messages one at a time:
+
+```crystal
+ws = session.websocket("wss://echo.example.com", max_message_size: 1024 * 1024)
+ws.send_json({op: "subscribe", channel: "prices"})
+while message = ws.receive(timeout: 10.seconds) # String, Bytes, or nil once closed
+  puts message
+end
+```
+
+`#receive` raises `WebSocketTimeout` when no message arrives in time; control frames received meanwhile go to their handlers. Read with either `#run` or `#receive`, from one fiber at a time. A message larger than `max_message_size` (4 MiB by default) closes the connection with `CloseCode::MessageTooBig` and raises `WebSocketError`.
 
 `WebSocket#close` waits up to five seconds for the peer's close frame; messages arriving in the meantime are dropped. `#close_code` and `#close_reason` then hold what the peer sent, or `CloseCode::AbnormalClosure` when the connection ended without a close frame.
 
@@ -257,8 +357,10 @@ Error
 │   ├── TimeoutError
 │   ├── TooManyRedirects
 │   └── UnrewindableBodyError
+├── CookieConflict
 └── WebSocketError
-    └── WebSocketClosed
+    ├── WebSocketClosed
+    └── WebSocketTimeout
 ```
 
 ### libcurl easy handles

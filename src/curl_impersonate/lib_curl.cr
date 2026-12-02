@@ -37,6 +37,8 @@ module CurlImpersonate
     LOCK_DATA_CONNECT     = 5
     LOCK_DATA_LAST        = 9
 
+    MULTI_MAX_TOTAL_CONNECTIONS = 13
+
     struct Slist
       data : LibC::Char*
       next : Slist*
@@ -99,6 +101,7 @@ module CurlImpersonate
     fun multi_remove_handle = curl_multi_remove_handle(multi : CURLM, curl : CURL) : MultiCode
     fun multi_perform = curl_multi_perform(multi : CURLM, running : LibC::Int*) : MultiCode
     fun multi_poll = curl_multi_poll(multi : CURLM, extra_fds : WaitFd*, extra_nfds : LibC::UInt, timeout_ms : LibC::Int, numfds : LibC::Int*) : MultiCode
+    fun multi_setopt = curl_multi_setopt(multi : CURLM, option : LibC::Int, ...) : MultiCode
     fun multi_wakeup = curl_multi_wakeup(multi : CURLM) : MultiCode
     fun multi_info_read = curl_multi_info_read(multi : CURLM, msgs_in_queue : LibC::Int*) : Msg*
     fun multi_cleanup = curl_multi_cleanup(multi : CURLM) : MultiCode

@@ -9,16 +9,25 @@ module CurlImpersonate
   #
   # ```
   # ws = session.websocket("wss://echo.example.com")
+  # ws.on_open { ws.send("hello") }
   # ws.on_message do |message|
   #   puts message
   #   ws.close
   # end
-  # ws.send("hello")
   # ws.run
   # ```
   #
-  # Each connection runs on its own thread; `#send`, `#ping`, `#pong` and `#close` may be called
-  # from any fiber.
+  # Alternatively, `#receive` returns one message at a time:
+  #
+  # ```
+  # ws.send_json({"subscribe" => "ticker"})
+  # while message = ws.receive(timeout: 10.seconds)
+  #   puts message
+  # end
+  # ```
+  #
+  # Read with either `#run` or `#receive`, from one fiber at a time. Each connection runs on its
+  # own thread; `#send`, `#ping`, `#pong` and `#close` may be called from any fiber.
   class WebSocket
     alias CloseCode = HTTP::WebSocket::CloseCode
 
@@ -40,6 +49,8 @@ module CurlImpersonate
     # How long `#close` waits for the peer's close frame.
     class_property close_timeout : Time::Span = 5.seconds
 
+    @on_open : (->)?
+    @on_error : (Exception ->)?
     @on_message : (String ->)?
     @on_binary : (Bytes ->)?
     @on_ping : (String ->)?
@@ -58,6 +69,7 @@ module CurlImpersonate
     @opened = Channel(Exception?).new(1)
     @close_code : CloseCode?
     @close_reason : String?
+    @cookie_changes = [] of String
 
     # Connection thread only.
     @sends = Deque(Sender).new
@@ -72,7 +84,7 @@ module CurlImpersonate
     @wake_write : Int32
     @context : Fiber::ExecutionContext::Isolated
 
-    protected def initialize(@curl : Curl)
+    protected def initialize(@curl : Curl, @max_message_size : Int32)
       @curl.setopt(Opt::CONNECT_ONLY, 2)
       @curl.setopt(Opt::TCP_NODELAY, true)
       pipe = StaticArray(LibC::Int, 2).new(0)
@@ -83,6 +95,15 @@ module CurlImpersonate
         @context.wait
         raise error
       end
+    end
+
+    # Calls the block when `#run` starts, before it dispatches messages.
+    def on_open(&@on_open : ->) : Nil
+    end
+
+    # Calls the block with the error that ends the connection, before `#run` or `#receive`
+    # raises it.
+    def on_error(&@on_error : Exception ->) : Nil
     end
 
     # Calls the block with each text message.
@@ -120,6 +141,13 @@ module CurlImpersonate
       transmit(message, BINARY)
     end
 
+    # Sends *value* serialized with `#to_json` as a text message.
+    #
+    # :ditto:
+    def send_json(value) : Nil
+      send(value.to_json)
+    end
+
     # Sends a ping with *message* as payload.
     def ping(message : String = "") : Nil
       transmit(message.to_slice, PING)
@@ -132,14 +160,36 @@ module CurlImpersonate
 
     # Dispatches incoming messages to the handlers until the connection closes.
     #
-    # Raises `WebSocketError` when the connection fails, and `WebSocketClosed` when the peer
-    # drops it without a close frame.
+    # Raises `WebSocketError` when the connection fails or a message exceeds the
+    # `max_message_size` of `Session#websocket`, and `WebSocketClosed` when the peer drops the
+    # connection without a close frame.
     def run : Nil
-      while frame = next_frame
+      @on_open.try &.call
+      while frame = next_frame(nil)
         dispatch(frame)
       end
-      error = @lock.synchronize { @error.tap { @error = nil } }
-      raise error if error
+      raise_failure
+    end
+
+    # Returns the next message, a `String` for text and `Bytes` for binary, or `nil` once the
+    # connection is closed.
+    #
+    # Pings, pongs and the close frame go to their handlers meanwhile. Raises
+    # `WebSocketTimeout` when no message arrives within *timeout*, and the errors of `#run`.
+    def receive(timeout : Time::Span? = nil) : String | Bytes | Nil
+      deadline = timeout.try { |span| Time.instant + span }
+      while frame = next_frame(deadline)
+        flags = frame.flags
+        if flags & CONTROL != 0
+          dispatch(frame)
+        elsif flags & BINARY != 0
+          return frame.data
+        else
+          return String.new(frame.data)
+        end
+      end
+      raise_failure
+      nil
     end
 
     # Sends a close frame with *code* and *message*, waits up to five seconds for the peer's
@@ -147,10 +197,7 @@ module CurlImpersonate
     #
     # *message* is truncated to 123 bytes. Does nothing when the connection is already closed.
     def close(code : CloseCode | Int = CloseCode::NormalClosure, message : String = "") : Nil
-      payload = IO::Memory.new
-      payload.write_bytes(code.to_i.to_u16, IO::ByteFormat::BigEndian)
-      payload.write(message.to_slice[0, Math.min(message.bytesize, MAX_CLOSE_MESSAGE)])
-      sender = Sender.new(payload.to_slice, CLOSE)
+      sender = Sender.new(WebSocket.close_payload(code, message), CLOSE)
       begin
         post do
           @sends << sender
@@ -178,6 +225,18 @@ module CurlImpersonate
       @lock.synchronize { @close_reason }
     end
 
+    # Returns the cookie changes of the handshake, as `Info::COOKIECHANGES` reports them.
+    protected def cookie_changes : Array(String)
+      @lock.synchronize { @cookie_changes }
+    end
+
+    private def raise_failure : Nil
+      error = @lock.synchronize { @error.tap { @error = nil } }
+      return unless error
+      @on_error.try &.call(error)
+      raise error
+    end
+
     private def transmit(payload : Bytes, flags : Int32) : Nil
       sender = Sender.new(payload, flags)
       post { @sends << sender }
@@ -197,7 +256,9 @@ module CurlImpersonate
       LibC.write(@wake_write, pointerof(byte), 1)
     end
 
-    private def next_frame : Frame?
+    # Returns the next frame, or `nil` when the connection has ended; raises
+    # `WebSocketTimeout` when *deadline* passes first.
+    private def next_frame(deadline : Time::Instant?) : Frame?
       loop do
         frame, finished, resume = @lock.synchronize do
           head = @inbox.shift?
@@ -208,7 +269,16 @@ module CurlImpersonate
         wake if resume
         return frame if frame
         return if finished
-        @doorbell.receive
+        if deadline
+          remaining = deadline - Time.instant
+          raise WebSocketTimeout.new("No WebSocket message received in time") unless remaining.positive?
+          select
+          when @doorbell.receive
+          when timeout(remaining)
+          end
+        else
+          @doorbell.receive
+        end
       end
     end
 
@@ -237,6 +307,8 @@ module CurlImpersonate
         @opened.send(WebSocketError.new("WebSocket handshake failed: #{cause.message}", code, cause))
         return
       end
+      changes = @curl.getinfo(Info::COOKIECHANGES).as(Array(String)) rescue [] of String
+      @lock.synchronize { @cookie_changes = changes }
       @opened.send(nil)
       socket = @curl.getinfo(Info::ACTIVESOCKET).as(Int64).to_i32
       loop do
@@ -305,14 +377,37 @@ module CurlImpersonate
         raise Error.from(code, @curl.error_message, "receive WebSocket frame") unless code.ok?
         frame = meta.value
         flags = frame.flags.to_i32
-        buffer = flags & CONTROL != 0 ? @control : @message
-        buffer.write(@buffer[0, received])
-        next unless frame.bytesleft == 0 && flags & CONT == 0
-        data = buffer.to_slice.dup
-        buffer.clear
-        next if @closing && flags & CLOSE == 0
+        chunk = @buffer[0, received]
+        if flags & CONTROL != 0
+          @control.write(chunk)
+          next unless frame.bytesleft == 0
+          data = @control.to_slice.dup
+          @control.clear
+          next if @closing && flags & CLOSE == 0
+        else
+          # Data arriving after our close frame is dropped.
+          next if @closing
+          if @message.size + chunk.size > @max_message_size
+            reject_message
+            next
+          end
+          @message.write(chunk)
+          next unless frame.bytesleft == 0 && flags & CONT == 0
+          data = @message.to_slice.dup
+          @message.clear
+        end
         return if deliver(Frame.new(flags, data))
       end
+    end
+
+    # Drops the message being received and closes the connection with `MessageTooBig`.
+    private def reject_message : Nil
+      @message.clear
+      @lock.synchronize do
+        @error ||= WebSocketError.new("Message exceeds max_message_size of #{@max_message_size} bytes")
+      end
+      @sends << Sender.new(WebSocket.close_payload(CloseCode::MessageTooBig, "Message too big"), CLOSE)
+      @closing = true
     end
 
     # Queues *frame* for `#run`; returns `true` when reading must stop.
@@ -390,6 +485,14 @@ module CurlImpersonate
 
     protected def handle : LibCurl::CURL
       @curl.handle
+    end
+
+    # Returns the payload of a close frame with *code* and *message*, truncated to fit.
+    protected def self.close_payload(code : CloseCode | Int, message : String) : Bytes
+      payload = IO::Memory.new
+      payload.write_bytes(code.to_i.to_u16, IO::ByteFormat::BigEndian)
+      payload.write(message.to_slice[0, Math.min(message.bytesize, MAX_CLOSE_MESSAGE)])
+      payload.to_slice
     end
 
     # Returns the code and reason of a close frame payload.

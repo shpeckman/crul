@@ -71,6 +71,19 @@ module CurlImpersonate
     getter perk : String?
     getter extra_fp : ExtraFingerprint?
     getter curl_options : Hash(Opt, CurlValue)?
+    getter proxies : Hash(String, String)?
+    getter trust_env : Bool?
+    getter interface : String?
+    getter dns : Array(String)?
+    getter doh_url : String?
+    getter referer : String?
+    getter max_recv_speed : Int64?
+    getter cert : {String, String?, String?}?
+    getter accept_encoding : String?
+    getter default_encoding : String?
+    getter quote : String | Bool | Nil
+    getter discard_cookies : Bool?
+    getter cache : Cache?
 
     DEFAULTS = new(
       timeout: 30.seconds,
@@ -80,6 +93,10 @@ module CurlImpersonate
       default_headers: true,
       raise_for_status: false,
       retry: 0,
+      trust_env: true,
+      default_encoding: "utf-8",
+      quote: "",
+      discard_cookies: false,
     )
 
     def initialize(*,
@@ -104,11 +121,33 @@ module CurlImpersonate
                    @akamai : String? = nil,
                    @perk : String? = nil,
                    @extra_fp : ExtraFingerprint? = nil,
-                   curl_options = nil)
+                   curl_options = nil,
+                   @proxies : Hash(String, String)? = nil,
+                   @trust_env : Bool? = nil,
+                   @interface : String? = nil,
+                   dns : String | Array(String) | Nil = nil,
+                   @doh_url : String? = nil,
+                   @referer : String? = nil,
+                   max_recv_speed : Int? = nil,
+                   cert : String | {String, String} | {String, String, String} | Nil = nil,
+                   @accept_encoding : String? = nil,
+                   @default_encoding : String? = nil,
+                   @quote : String | Bool | Nil = nil,
+                   @discard_cookies : Bool? = nil,
+                   cache : Cache | Time::Span | Nil = nil)
+      raise ArgumentError.new("Pass either proxy or proxies, not both") if @proxy && @proxies
       @params = params.is_a?(Hash) ? URI::Params.new(params.transform_values { |value| [value] }) : params
       @headers = headers.is_a?(Hash) ? HTTP::Headers.new.tap { |h| headers.each { |name, value| h[name] = value } } : headers
       @retry = retry.is_a?(Int32) ? Retry.new(retry) : retry
       @curl_options = curl_options.try &.each_with_object({} of Opt => CurlValue) { |(option, value), hash| hash[option] = value }
+      @dns = dns.is_a?(String) ? [dns] : dns
+      @max_recv_speed = max_recv_speed.try &.to_i64
+      @cert = case cert
+              when String                        then {cert, nil, nil}
+              when Tuple(String, String)         then {cert[0], cert[1], nil}
+              when Tuple(String, String, String) then {cert[0], cert[1], cert[2]}
+              end
+      @cache = cache.is_a?(Time::Span) ? FileCache.new(expires: cache) : cache
     end
 
     # Returns these options overridden by the non-nil values of *other*.
@@ -120,12 +159,15 @@ module CurlImpersonate
 
     protected def merge!(other : Options) : Nil
       {% for ivar in @type.instance_vars %}
-        {% if %w(params headers cookies curl_options).includes?(ivar.name.stringify) %}
+        {% if %w(params headers cookies curl_options proxies).includes?(ivar.name.stringify) %}
           @{{ivar.id}} = Options.combine(@{{ivar.id}}, other.@{{ivar.id}})
         {% else %}
           @{{ivar.id}} = other.@{{ivar.id}} unless other.@{{ivar.id}}.nil?
         {% end %}
       {% end %}
+      # A request proxy replaces the session's proxies and the other way round.
+      @proxies = nil if other.@proxy
+      @proxy = nil if other.@proxies
       if (target = other.@impersonate).is_a?(String) && !TARGETS.includes?(Impersonate.resolve(target))
         @impersonate = Fingerprint.load?(target) || target
       end

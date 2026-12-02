@@ -26,10 +26,11 @@ module CurlImpersonate
     @closed = false
     @context : Fiber::ExecutionContext::Isolated
 
-    # With *share*, the handles of this driver share one cookie store, DNS cache and TLS
-    # session cache.
-    def initialize(share : Bool)
+    # With *share*, the handles of this driver share one DNS cache and TLS session cache.
+    # *max_connections* limits the connections open at once; further transfers wait.
+    def initialize(share : Bool, max_connections : Int32? = nil)
       @multi = LibCurl.multi_init
+      max_connections.try { |count| LibCurl.multi_setopt(@multi, LibCurl::MULTI_MAX_TOTAL_CONNECTIONS, LibC::Long.new(count)) }
       @share = share ? Driver.create_share : LibCurl::CURLSH.null
       @context = Fiber::ExecutionContext::Isolated.new("curl_impersonate") { run }
     end
@@ -80,12 +81,9 @@ module CurlImpersonate
       LibCurl.multi_wakeup(@multi)
     end
 
-    # Returns the handle that reads and writes the shared cookie store; transfer thread only.
+    # Returns the handle whose cookie engine holds the session's cookies; transfer thread only.
     def cookie_handle : Curl
-      @cookie_handle ||= Curl.new.tap do |curl|
-        curl.setopt(Opt::COOKIEFILE, "")
-        LibCurl.easy_setopt(curl.handle, Opt::SHARE, @share)
-      end
+      @cookie_handle ||= Curl.new.tap(&.setopt(Opt::COOKIEFILE, ""))
     end
 
     # Aborts transfers in flight, stops the thread and frees the handles.
@@ -100,7 +98,7 @@ module CurlImpersonate
 
     protected def self.create_share : LibCurl::CURLSH
       share = LibCurl.share_init
-      {LibCurl::LOCK_DATA_COOKIE, LibCurl::LOCK_DATA_DNS, LibCurl::LOCK_DATA_SSL_SESSION}.each do |data|
+      {LibCurl::LOCK_DATA_DNS, LibCurl::LOCK_DATA_SSL_SESSION}.each do |data|
         LibCurl.share_setopt(share, LibCurl::SHOPT_SHARE, data)
       end
       share
@@ -129,6 +127,7 @@ module CurlImpersonate
     end
 
     private def add(curl : Curl, done : Channel(Code)) : Nil
+      return finish(curl, done, Code::FAILED_INIT, shared: false) unless curl.start
       LibCurl.easy_setopt(curl.handle, Opt::SHARE, @share) unless @share.null?
       code = LibCurl.multi_add_handle(@multi, curl.handle)
       if code.ok?
@@ -151,8 +150,8 @@ module CurlImpersonate
       end
     end
 
-    private def finish(curl : Curl, done : Channel(Code), code : Code) : Nil
-      LibCurl.easy_setopt(curl.handle, Opt::SHARE, Pointer(Void).null) unless @share.null?
+    private def finish(curl : Curl, done : Channel(Code), code : Code, shared : Bool = true) : Nil
+      LibCurl.easy_setopt(curl.handle, Opt::SHARE, Pointer(Void).null) if shared && !@share.null?
       curl.done(code)
       done.send(code)
     end

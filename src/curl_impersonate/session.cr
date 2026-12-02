@@ -5,8 +5,8 @@ module CurlImpersonate
   # A set of requests that share options, cookies, connections and TLS sessions.
   #
   # Options given to `.new` apply to every request; the same options given to a request
-  # override them for that request, except `headers`, `params`, `cookies` and `curl_options`,
-  # which are merged. See the README for the list of options.
+  # override them for that request, except `headers`, `params`, `cookies`, `proxies` and
+  # `curl_options`, which are merged. See the README for the list of options.
   #
   # ```
   # CurlImpersonate::Session.open(impersonate: "chrome", base_url: "https://example.com") do |session|
@@ -17,6 +17,9 @@ module CurlImpersonate
   #
   # Requests block only the calling fiber, so one session serves many fibers at once.
   class Session
+    # Returns the default size limit of a received WebSocket message, 4 MiB.
+    DEFAULT_MAX_MESSAGE_SIZE = 4 * 1024 * 1024
+
     # Returns the cookies of the session.
     getter cookies : CookieJar
 
@@ -24,9 +27,13 @@ module CurlImpersonate
     @driver : Driver
 
     # Creates a session whose *options* apply to every request; see `#request`.
-    def initialize(**options)
+    #
+    # *max_clients* limits the connections the session opens at once; further requests wait
+    # for a free connection.
+    def initialize(*, max_clients : Int32? = nil, **options)
+      raise ArgumentError.new("max_clients must be > 0") if max_clients && max_clients < 1
       @options, manual = Options::DEFAULTS.merge(Options.new(**options)).split_cookies
-      @driver = Driver.new(share: true)
+      @driver = Driver.new(share: true, max_connections: max_clients)
       @cookies = CookieJar.new(@driver, manual)
     end
 
@@ -40,7 +47,7 @@ module CurlImpersonate
       end
     end
 
-    {% for method in %w(get post put patch delete head options) %}
+    {% for method in %w(get post put patch delete head options trace query) %}
       # Sends a {{method.upcase.id}} request to *url* and returns the response.
       #
       # Accepts the same arguments as `#request`.
@@ -73,11 +80,21 @@ module CurlImpersonate
                 **options) : Response
       payload = Payload.new(body, form, json, multipart)
       options = @options.merge(Options.new(**options))
-      with_retry(options, payload) { fetch(method, url, payload, options) }
+      method = method.upcase
+      target = resolve_url(url, options)
+      cache = options.cache
+      key = cache.key(method, target, payload.bytes) if cache && payload.cacheable? && cache.methods.includes?(method)
+      if cache && key && (entry = cache.lookup(key))
+        return cached(entry, options)
+      end
+      response = with_retry(options, payload) { fetch(method, target, payload, options) }
+      cache.store(key, response) if cache && key
+      response
     end
 
     # Sends a request and yields the response, whose body streams through
-    # `Response#body_io`; the response is closed when the block returns.
+    # `Response#body_io`; the response is closed when the block returns. Streamed requests
+    # bypass the `cache` option.
     #
     # :ditto:
     def request(method : String, url : String, *,
@@ -88,7 +105,9 @@ module CurlImpersonate
                 **options, &)
       payload = Payload.new(body, form, json, multipart)
       options = @options.merge(Options.new(**options))
-      response = with_retry(options, payload) { open_stream(method, url, payload, options) }
+      method = method.upcase
+      target = resolve_url(url, options)
+      response = with_retry(options, payload) { open_stream(method, target, payload, options) }
       begin
         yield response
       ensure
@@ -99,18 +118,24 @@ module CurlImpersonate
     # Opens a WebSocket connection to *url* (`ws://` or `wss://`) with the session's options
     # and cookies.
     #
-    # *options* override the session options for the handshake. Raises `WebSocketError` when
-    # the handshake fails.
-    def websocket(url : String, **options) : WebSocket
+    # A received message larger than *max_message_size* bytes closes the connection with
+    # `WebSocket::CloseCode::MessageTooBig`. *options* override the session options for the
+    # handshake. Raises `WebSocketError` when the handshake fails.
+    def websocket(url : String, *, max_message_size : Int32 = DEFAULT_MAX_MESSAGE_SIZE, **options) : WebSocket
+      raise ArgumentError.new("max_message_size must be > 0") if max_message_size < 1
       options = @options.merge(Options.new(**options))
       curl = Curl.new
       begin
-        configure(curl, "GET", url, Payload.new(nil, nil, nil, nil), options, stream: true)
-        WebSocket.new(curl)
+        configure(curl, "GET", resolve_url(url, options), Payload.new(nil, nil, nil, nil), options, stream: true)
+        @driver.exec { @cookies.seed(curl) }
+        socket = WebSocket.new(curl, max_message_size)
       rescue ex
         curl.close
         raise ex
       end
+      changes = socket.cookie_changes
+      @driver.exec { @cookies.collect(changes) } unless options.discard_cookies
+      socket
     end
 
     # Aborts requests in flight and frees the session's connections.
@@ -132,6 +157,13 @@ module CurlImpersonate
       end
     end
 
+    private def cached(entry : Cache::Entry, options : Options) : Response
+      response = Cache.response(entry, options.default_encoding || "utf-8")
+      @cookies.absorb(response) unless options.discard_cookies
+      response.raise_for_status if options.raise_for_status
+      response
+    end
+
     private def fetch(method : String, url : String, payload : Payload, options : Options) : Response
       curl = Curl.new
       upload = nil
@@ -141,8 +173,10 @@ module CurlImpersonate
         body = IO::Memory.new
         curl.on_header { |bytes| lines << String.new(bytes) }
         curl.on_body_chunk { |bytes| body.write(bytes); true }
+        curl.on_start { @cookies.seed(curl) }
+        curl.on_done { keep_cookies(curl, options).try { |error| raise error } }
         curl.perform(@driver)
-        response = Response.new(curl, lines, body.rewind)
+        response = Response.new(curl, lines, body.rewind, options.default_encoding || "utf-8")
         response.raise_for_status if options.raise_for_status
         response
       ensure
@@ -159,6 +193,7 @@ module CurlImpersonate
         curl.close
         raise ex
       end
+      encoding = options.default_encoding || "utf-8"
       done = Channel(Code).new(1)
       stream = BodyStream.new(curl, @driver, done, upload)
       lines = [] of String
@@ -168,15 +203,16 @@ module CurlImpersonate
       curl.on_body_chunk do |bytes|
         unless sent
           sent = true
-          started.send(Response.new(curl, lines, stream))
+          started.send(Response.new(curl, lines, stream, encoding))
         end
         stream.push(bytes)
       end
+      curl.on_start { @cookies.seed(curl) }
       curl.on_done do |code|
-        error = curl.error_for(code)
+        error = curl.error_for(code) || keep_cookies(curl, options)
         unless sent
           sent = true
-          started.send(error || Response.new(curl, lines, stream))
+          started.send(error || Response.new(curl, lines, stream, encoding))
         end
         stream.finish(error)
       end
@@ -199,16 +235,25 @@ module CurlImpersonate
       result
     end
 
+    # Stores the cookies the transfer of *curl* changed; transfer thread only. Returns the
+    # error instead of raising it.
+    private def keep_cookies(curl : Curl, options : Options) : Exception?
+      @cookies.collect(curl.getinfo(Info::COOKIECHANGES).as(Array(String))) unless options.discard_cookies
+      nil
+    rescue ex
+      ex
+    end
+
     # Configures *curl* for a request; returns the upload stream of an `IO` body.
     private def configure(curl : Curl, method : String, url : String, payload : Payload, options : Options, stream : Bool) : UploadStream?
-      target = resolve_url(url, options)
-      curl.setopt(Opt::URL, target)
+      curl.setopt(Opt::URL, url)
       upload = configure_body(curl, method, payload)
       begin
         curl.setopt(Opt::HTTPHEADER, header_lines(payload, options))
         curl.setopt(Opt::COOKIEFILE, "")
         @cookies.header(options.cookies).try { |value| curl.setopt(Opt::COOKIE, value) }
-        configure_transport(curl, target, options, stream)
+        configure_transport(curl, options, stream)
+        configure_proxy(curl, url, options)
         configure_fingerprint(curl, options)
         options.curl_options.try &.each { |option, value| curl.setopt(option, value) }
       rescue ex
@@ -218,15 +263,20 @@ module CurlImpersonate
       upload
     end
 
+    # Returns *url* resolved against the `base_url` option, with the `params` option appended
+    # and quoted per the `quote` option.
     private def resolve_url(url : String, options : Options) : String
       if base = options.base_url
         url = URI.parse(base).resolve(url).to_s
       end
       params = options.params
-      return url if params.nil? || params.empty?
-      address, hash, fragment = url.partition('#')
-      separator = address.includes?('?') ? '&' : '?'
-      "#{address}#{separator}#{params}#{hash}#{fragment}"
+      unless params.nil? || params.empty?
+        address, hash, fragment = url.partition('#')
+        separator = address.includes?('?') ? '&' : '?'
+        url = "#{address}#{separator}#{params}#{hash}#{fragment}"
+      end
+      quote = options.quote
+      URLQuote.apply(url, quote.nil? ? "" : quote)
     end
 
     private def configure_body(curl : Curl, method : String, payload : Payload) : UploadStream?
@@ -272,7 +322,7 @@ module CurlImpersonate
       lines << "Expect:"
     end
 
-    private def configure_transport(curl : Curl, url : String, options : Options, stream : Bool) : Nil
+    private def configure_transport(curl : Curl, options : Options, stream : Bool) : Nil
       options.auth.try do |(user, password)|
         curl.setopt(Opt::USERNAME, user)
         curl.setopt(Opt::PASSWORD, password)
@@ -289,16 +339,6 @@ module CurlImpersonate
       options.connect_timeout.try { |timeout| curl.setopt(Opt::CONNECTTIMEOUT_MS, timeout.total_milliseconds.to_i64) }
       curl.setopt(Opt::FOLLOWLOCATION, options.follow_redirects || false)
       options.max_redirects.try { |count| curl.setopt(Opt::MAXREDIRS, count) }
-      if proxy = options.proxy
-        curl.setopt(Opt::PROXY, proxy)
-        curl.setopt(Opt::PROXY_CREDENTIAL_NO_REUSE, true)
-        tunnel = url.starts_with?("https:") || url.starts_with?("wss:")
-        curl.setopt(Opt::HTTPPROXYTUNNEL, true) if tunnel && !proxy.starts_with?("socks")
-      end
-      options.proxy_auth.try do |(user, password)|
-        curl.setopt(Opt::PROXYUSERNAME, user)
-        curl.setopt(Opt::PROXYPASSWORD, password)
-      end
       case verify = options.verify
       when false
         curl.setopt(Opt::SSL_VERIFYPEER, false)
@@ -307,11 +347,58 @@ module CurlImpersonate
         curl.setopt(Opt::CAINFO, verify)
         curl.setopt(Opt::PROXY_CAINFO, verify)
       end
-      # A fingerprint without Accept-Encoding must not gain one.
-      fingerprint = options.impersonate.as?(Fingerprint)
-      unless fingerprint && fingerprint.headers.none? { |name, _| name.compare("accept-encoding", case_insensitive: true) == 0 }
+      options.cert.try do |(cert, key, password)|
+        curl.setopt(Opt::SSLCERT, cert)
+        key.try { |path| curl.setopt(Opt::SSLKEY, path) }
+        password.try { |secret| curl.setopt(Opt::KEYPASSWD, secret) }
+      end
+      options.interface.try { |name| curl.setopt(Opt::INTERFACE, name) }
+      options.dns.try { |servers| curl.setopt(Opt::DNS_SERVERS, servers.join(',')) }
+      options.doh_url.try { |url| curl.setopt(Opt::DOH_URL, url) }
+      options.referer.try { |referer| curl.setopt(Opt::REFERER, referer) }
+      options.max_recv_speed.try { |speed| curl.setopt(Opt::MAX_RECV_SPEED_LARGE, speed) }
+      if encoding = options.accept_encoding
+        curl.setopt(Opt::ACCEPT_ENCODING, encoding)
+      elsif !Session.without_accept_encoding?(options.impersonate)
         curl.setopt(Opt::ACCEPT_ENCODING, "gzip, deflate, br, zstd")
       end
+    end
+
+    # A fingerprint without Accept-Encoding must not gain one.
+    protected def self.without_accept_encoding?(target : String | Fingerprint | Nil) : Bool
+      return false unless target.is_a?(Fingerprint)
+      target.headers.none? { |name, _| name.compare("accept-encoding", case_insensitive: true) == 0 }
+    end
+
+    # Sets the proxy for *url*: the `proxy` option, else the most specific match of the
+    # `proxies` option. Without `trust_env`, the environment's proxy settings are ignored.
+    private def configure_proxy(curl : Curl, url : String, options : Options) : Nil
+      proxy = options.proxy || options.proxies.try { |proxies| Session.select_proxy(url, proxies) }
+      if proxy
+        curl.setopt(Opt::PROXY, proxy)
+        curl.setopt(Opt::PROXY_CREDENTIAL_NO_REUSE, true)
+        tunnel = url.starts_with?("https:") || url.starts_with?("wss:")
+        curl.setopt(Opt::HTTPPROXYTUNNEL, true) if tunnel && !proxy.starts_with?("socks")
+        options.proxy_auth.try do |(user, password)|
+          curl.setopt(Opt::PROXYUSERNAME, user)
+          curl.setopt(Opt::PROXYPASSWORD, password)
+        end
+      elsif !options.trust_env
+        curl.setopt(Opt::PROXY, "")
+      end
+      curl.setopt(Opt::NOPROXY, "") unless options.trust_env
+    end
+
+    # Returns the proxy of *proxies* for *url*, keyed by `scheme://host`, `all://host`,
+    # `scheme` or `all`, most specific first.
+    protected def self.select_proxy(url : String, proxies : Hash(String, String)) : String?
+      uri = URI.parse(url)
+      scheme = uri.scheme || "http"
+      if host = uri.host
+        proxies["#{scheme}://#{host}"]?.try { |proxy| return proxy }
+        proxies["all://#{host}"]?.try { |proxy| return proxy }
+      end
+      proxies[scheme]? || proxies["all"]?
     end
 
     private def configure_fingerprint(curl : Curl, options : Options) : Nil
@@ -344,6 +431,20 @@ module CurlImpersonate
           @data = body
           @multipart = multipart
           @content_type = "application/octet-stream" if body
+        end
+      end
+
+      # Returns `true` unless the body is streamed or multipart.
+      def cacheable? : Bool
+        @multipart.nil? && !@data.is_a?(IO)
+      end
+
+      # Returns the body of a cacheable request.
+      def bytes : Bytes
+        case data = @data
+        when String then data.to_slice
+        when Bytes  then data
+        else             Bytes.empty
         end
       end
 

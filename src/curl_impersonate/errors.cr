@@ -121,11 +121,20 @@ module CurlImpersonate
   class UnrewindableBodyError < RequestError
   end
 
+  # Raised when a cookie name matches cookies of several domains or paths with different
+  # values.
+  class CookieConflict < Error
+  end
+
   # Raised when a WebSocket fails.
   class WebSocketError < Error
   end
 
   # Raised when sending on or reading from a WebSocket that is closed.
   class WebSocketClosed < WebSocketError
+  end
+
+  # Raised when `WebSocket#receive` gets no message within its timeout.
+  class WebSocketTimeout < WebSocketError
   end
 end
