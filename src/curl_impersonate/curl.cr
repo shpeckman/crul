@@ -33,12 +33,28 @@ module CurlImpersonate
       data.as(Curl).send_body(Bytes.new(pointer, size &* count))
     end
 
+    private DEBUG = LibCurl::DebugCallback.new do |_handle, type, pointer, size, data|
+      data.as(Curl).receive_debug(type, Bytes.new(pointer, size))
+    end
+
+    # Kind of message passed to an `#on_debug` block.
+    enum DebugType
+      Text
+      HeaderIn
+      HeaderOut
+      DataIn
+      DataOut
+      SslDataIn
+      SslDataOut
+    end
+
     @handle : LibCurl::CURL
     @slists = [] of LibCurl::Slist*
     @mime : Multipart::Handle?
     @error_buffer = Bytes.new(256)
     @on_body : (Bytes -> Bool)?
     @on_header : (Bytes ->)?
+    @on_debug : (DebugType, Bytes ->)?
     @on_read : (Bytes -> Int32)?
     @on_done : (Code ->)?
     @on_start : (->)?
@@ -178,6 +194,16 @@ module CurlImpersonate
       self
     end
 
+    # Enables verbose output and calls the block with each debug message: informational text,
+    # headers sent and received, and body and TLS data.
+    def on_debug(&block : DebugType, Bytes ->) : self
+      check_open
+      @on_debug = block
+      LibCurl.easy_setopt(@handle, Opt::DEBUGFUNCTION, DEBUG)
+      LibCurl.easy_setopt(@handle, Opt::DEBUGDATA, self.as(Void*))
+      setopt(Opt::VERBOSE, true)
+    end
+
     # Runs the transfer and returns when it is complete.
     #
     # Raises the `Error` subclass that matches the libcurl result code, such as `TimeoutError`
@@ -192,6 +218,7 @@ module CurlImpersonate
       LibCurl.easy_reset(@handle)
       release_resources
       @on_body = @on_header = @on_read = nil
+      @on_debug = nil
       @on_done = @on_start = nil
       install_callbacks
       self
@@ -204,6 +231,7 @@ module CurlImpersonate
       LibCurl.easy_cleanup(@handle)
       release_resources
       @on_body = @on_header = @on_read = nil
+      @on_debug = nil
       @on_done = @on_start = nil
     end
 
@@ -320,6 +348,14 @@ module CurlImpersonate
     rescue ex
       @callback_error = ex
       LibC::SizeT.new(0)
+    end
+
+    protected def receive_debug(type : LibC::Int, bytes : Bytes) : LibC::Int
+      DebugType.from_value?(type).try { |kind| @on_debug.try &.call(kind, bytes) }
+      0
+    rescue ex
+      @callback_error ||= ex
+      0
     end
 
     protected def send_body(buffer : Bytes) : LibC::SizeT

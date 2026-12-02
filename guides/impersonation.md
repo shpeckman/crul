@@ -75,6 +75,6 @@ end
 - `#verify` impersonates a fingerprint against the capture and returns the fields libcurl-impersonate did not reproduce.
 - Values libcurl-impersonate cannot send (some ciphers, groups, signature algorithms, extensions) are skipped and listed in `#warnings`.
 - `Capture.import(documents)` reads TrackMe JSON, as returned by `https://tls.peet.ws/api/all`, one document per connection.
-- HTTP/3 is not captured.
+- With `.new(http3: true)` the capture also serves HTTP/3 over UDP on the same port number. `#browser(name, http3: true)` starts the browser a second time with HTTP/3 forced and fills the `http3_*` and `quic_*` fields; `#fingerprint(name, http3: true)` waits for HTTP/3 connections too; `#verify` checks those fields when the fingerprint has QUIC transport parameters. It needs the `quic-capture` helper on `PATH`: `go build -o quic-capture ./tools/quic-capture` (Go 1.26 or later). Other devices only switch to HTTP/3 through `Alt-Svc`, which browsers such as Chromium ignore for certificates from a locally installed CA.
 
 The [command line](cli.md#fingerprints) wraps capture, import and the store.

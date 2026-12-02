@@ -1,5 +1,6 @@
 require "file_utils"
 require "./spec_helper"
+require "../src/curl_impersonate/capture"
 
 private def echo(response : CurlImpersonate::Response) : JSON::Any
   response.json
@@ -82,6 +83,60 @@ describe CurlImpersonate::Session do
     response = session.get("/redirect")
     response.url.should end_with "/echo"
     response.redirect_count.should eq 1
+  end
+
+  it "follows redirects in the requested mode" do
+    echo(session.request("PUT", "/redirect", follow_redirects: CurlImpersonate::Follow::All))["method"].should eq "PUT"
+    echo(session.request("PUT", "/redirect", follow_redirects: CurlImpersonate::Follow::ObeyCode))["method"].should eq "GET"
+    session.get("/redirect", follow_redirects: false).status_code.should eq 302
+    # Safe mode checks new connections only, so it needs a session without one to localhost.
+    CurlImpersonate::Session.open(base_url: TestServer.address, follow_redirects: CurlImpersonate::Follow::Safe) do |safe|
+      expect_raises(CurlImpersonate::ConnectionError, /internal IP/) { safe.get("/redirect-away") }
+    end
+    session.get("/redirect-away").status_code.should eq 200
+  end
+
+  it "reports debug messages" do
+    curl = CurlImpersonate::Curl.new
+    types = Set(CurlImpersonate::Curl::DebugType).new
+    curl.setopt(CurlImpersonate::Opt::URL, TestServer.url("/echo"))
+    curl.on_debug { |type, _| types << type }
+    curl.perform
+    curl.close
+    types.should contain CurlImpersonate::Curl::DebugType::HeaderOut
+    types.should contain CurlImpersonate::Curl::DebugType::HeaderIn
+  end
+
+  it "trusts the CA bundle named by the environment" do
+    dir = Path[Dir.tempdir] / "curl_impersonate-ca-#{Random::Secure.hex(4)}"
+    ca, certificate, key = CurlImpersonate::Capture::Certificate.ensure(dir, "127.0.0.1")
+    context = OpenSSL::SSL::Context::Server.new
+    context.certificate_chain = certificate
+    context.private_key = key
+    server = HTTP::Server.new { |ctx| ctx.response.print "secure" }
+    address = server.bind_tls("127.0.0.1", 0, context)
+    spawn server.listen
+    url = "https://127.0.0.1:#{address.port}/"
+    previous = ENV["SSL_CERT_FILE"]?
+    begin
+      ENV["SSL_CERT_FILE"] = ca
+      CurlImpersonate.get(url).body.should eq "secure"
+      expect_raises(CurlImpersonate::CertificateVerifyError) { CurlImpersonate.get(url, trust_env: false) }
+      ENV["SSL_CERT_FILE"] = (dir / "missing.pem").to_s
+      expect_raises(CurlImpersonate::CertificateVerifyError) { CurlImpersonate.get(url) }
+    ensure
+      previous ? (ENV["SSL_CERT_FILE"] = previous) : ENV.delete("SSL_CERT_FILE")
+      server.close
+      FileUtils.rm_rf(dir)
+    end
+  end
+
+  it "keeps idle connections alive" do
+    CurlImpersonate::Session.open(base_url: TestServer.address) do |own|
+      own.get("/echo")
+      own.upkeep
+      own.get("/echo").status_code.should eq 200
+    end
   end
 
   it "raises for error statuses on request" do

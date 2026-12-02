@@ -62,10 +62,10 @@ session.post("/upload", multipart: form)
 | `proxy`            | `String`                                    | none       | Proxy URL (`http://`, `https://`, `socks5://`, `socks5h://`, ...) for every request |
 | `proxies`          | `Hash(String, String)`                      | none       | Proxy per target, keyed `"scheme://host"`, `"all://host"`, `"scheme"` or `"all"`, first match in that order; excludes `proxy` |
 | `proxy_auth`       | `{String, String}`                          | none       | Proxy user name and password |
-| `trust_env`        | `Bool`                                      | `true`     | Uses the `http_proxy`, `https_proxy`, `all_proxy` and `no_proxy` environment variables when no proxy is given |
+| `trust_env`        | `Bool`                                      | `true`     | Uses the `http_proxy`, `https_proxy`, `all_proxy` and `no_proxy` environment variables when no proxy is given, and the CA bundle of `SSL_CERT_FILE`, `CURL_CA_BUNDLE` or `REQUESTS_CA_BUNDLE` (first existing file) when `verify` is `true` |
 | `timeout`          | `Time::Span`                                | 30 seconds | Whole-transfer timeout; for streamed responses, the connect timeout and the longest stall |
 | `connect_timeout`  | `Time::Span`                                | none       | Connect timeout |
-| `follow_redirects` | `Bool`                                      | `true`     | Follows redirects |
+| `follow_redirects` | `Bool`, `Follow`                            | `true`     | Follows redirects; a `Follow` picks the policy, see below |
 | `max_redirects`    | `Int32`                                     | 30         | Maximum redirects to follow |
 | `verify`           | `Bool`, `String`                            | `true`     | Verifies certificates; a `String` is the path of a CA bundle |
 | `cert`             | `String`, `{cert, key}`, `{cert, key, password}` | none  | Client certificate: PEM file path, with a separate key file and the key's password |
@@ -82,6 +82,7 @@ session.post("/upload", multipart: form)
 | `http_version`     | `HttpVersion`                               | target's   | HTTP version to use |
 | `retry`            | `Int32`, `Retry`                            | 0          | Retries of requests that fail with a `RequestError` |
 | `raise_for_status` | `Bool`                                      | `false`    | Raises `HTTPError` for 4xx and 5xx responses |
+| `debug`            | `Bool`                                      | `false`    | Writes libcurl's connection, header and data trace to `STDERR` in the style of `curl --verbose` |
 | `curl_options`     | `Hash(Opt, Bool \| Int \| String \| ...)`   | none       | Raw libcurl options, set last; see [libcurl easy handles](libcurl.md) |
 
 ```crystal
@@ -91,6 +92,21 @@ session.get("https://example.com", proxies: {"https" => "socks5h://127.0.0.1:905
 ```
 
 A retried request with a streamed `IO` body must be rewindable; otherwise it raises `UnrewindableBodyError`.
+
+`follow_redirects` takes a `CurlImpersonate::Follow`:
+
+| `Follow`    | Behavior |
+|-------------|----------|
+| `All`       | Follows every redirect and keeps a custom method, such as `PUT`, on each hop (same as `true`) |
+| `ObeyCode`  | Drops a custom method after a 301, 302 or 303 |
+| `FirstOnly` | Uses a custom method on the first request only |
+| `Safe`      | Refuses redirects to private or internal IP addresses and raises `ConnectionError`; checked when a redirect opens a new connection |
+
+```crystal
+session.get(url, follow_redirects: CurlImpersonate::Follow::Safe)
+```
+
+`Session#upkeep` keeps idle connections of a session open, sending an HTTP/2 PING on each connection not kept alive in the last minute; call it periodically when a session waits long between requests.
 
 `accept_encoding` defaults to `gzip, deflate, br, zstd`, except when impersonating a `Fingerprint` whose headers lack `Accept-Encoding`. Bodies in those encodings are decoded transparently.
 

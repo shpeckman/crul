@@ -76,6 +76,7 @@ module CurlImpersonate
     end
 
     alias DataCallback = (UInt8*, LibC::SizeT, LibC::SizeT, Void*) -> LibC::SizeT
+    alias DebugCallback = (CURL, LibC::Int, UInt8*, LibC::SizeT, Void*) -> LibC::Int
     alias SeekCallback = (Void*, OffT, LibC::Int) -> LibC::Int
     alias LockCallback = (CURL, LibC::Int, LibC::Int, Void*) -> Void
     alias UnlockCallback = (CURL, LibC::Int, Void*) -> Void
@@ -91,6 +92,7 @@ module CurlImpersonate
     fun easy_perform = curl_easy_perform(curl : CURL) : Code
     fun easy_pause = curl_easy_pause(curl : CURL, bitmask : LibC::Int) : Code
     fun easy_strerror = curl_easy_strerror(code : Code) : LibC::Char*
+    fun easy_upkeep = curl_easy_upkeep(curl : CURL) : Code
     fun easy_impersonate = curl_easy_impersonate(curl : CURL, target : LibC::Char*, default_headers : LibC::Int) : Code
 
     fun slist_append = curl_slist_append(list : Slist*, string : LibC::Char*) : Slist*

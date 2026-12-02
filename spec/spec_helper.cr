@@ -19,10 +19,14 @@ module TestServer
       if context.request.path == "/ws-mute"
         # Delays the reply to a close frame past the client's close timeout.
         ws.on_close { sleep 1.second }
+      elsif context.request.path == "/ws-closer"
+        # Closes the connection itself when told to.
+        ws.on_close { }
+        ws.on_message { |message| ws.close(:going_away, "done") if message == "quit" }
       else
         ws.on_close { |code, message| ws.close(code, message) }
       end
-      ws.on_message { |message| ws.send("echo:#{message}") }
+      ws.on_message { |message| ws.send("echo:#{message}") } unless context.request.path == "/ws-closer"
       ws.on_binary { |bytes| ws.send(bytes) }
       ws.on_ping { |payload| ws.send("pinged:#{payload}") }
     end
@@ -56,6 +60,9 @@ module TestServer
       response.print "ok"
     when "/redirect"
       response.redirect("/echo")
+    when "/redirect-away"
+      # Redirects to the same server under another host name, so a new connection is opened.
+      response.redirect("http://localhost:#{request.headers["Host"].split(':').last}/echo")
     when "/chain"
       response.cookies << HTTP::Cookie.new("hop", "1", path: "/")
       response.redirect("/redirect")

@@ -70,15 +70,18 @@ module CurlImpersonate
 
     # Returns the names of the fields whose values differ from *other*, ignoring the fields
     # that describe the client (`#client`, `#client_version`, `#os`, `#os_version`,
-    # `#header_lang`). When both permute TLS extensions, `#tls_extension_order` is compared
-    # regardless of order, and `#tls_trust_anchors` always is.
+    # `#header_lang`). When both permute TLS extensions, `#tls_extension_order`,
+    # `#http3_tls_extension_order` and `#quic_transport_parameters` are compared regardless of
+    # order, and `#tls_trust_anchors` always is.
     def differences(other : Fingerprint) : Array(String)
       names = [] of String
       {% for ivar in @type.instance_vars %}
         names << {{ivar.name.stringify}} unless METADATA.includes?({{ivar.name.stringify}}) || @{{ivar.id}} == other.@{{ivar.id}}
       {% end %}
-      if tls_permute_extensions && other.tls_permute_extensions && extensions == other.extensions
-        names.delete("tls_extension_order")
+      if tls_permute_extensions && other.tls_permute_extensions
+        names.delete("tls_extension_order") if extensions == other.extensions
+        names.delete("http3_tls_extension_order") if http3_extensions == other.http3_extensions
+        names.delete("quic_transport_parameters") if transport_parameters == other.transport_parameters
       end
       # libcurl-impersonate shuffles trust anchor IDs on every connection.
       names.delete("tls_trust_anchors") if tls_trust_anchors.try(&.sort) == other.tls_trust_anchors.try(&.sort)
@@ -87,6 +90,14 @@ module CurlImpersonate
 
     protected def extensions : Array(String)
       tls_extension_order.split('-').sort!
+    end
+
+    protected def http3_extensions : Array(String)
+      http3_tls_extension_order.split('-').sort!
+    end
+
+    protected def transport_parameters : Array(String)
+      quic_transport_parameters.split(';').sort!
     end
 
     protected def self.update_store(& : Hash(String, Fingerprint) ->) : Nil

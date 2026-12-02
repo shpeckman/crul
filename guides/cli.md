@@ -77,12 +77,12 @@ GET https://example.com/account
 ## Fingerprints
 
 ```
-curl_impersonate fingerprint capture BROWSER [-n NAME] [--headed]
+curl_impersonate fingerprint capture BROWSER [-n NAME] [--headed] [--http3]
 curl_impersonate fingerprint serve NAME [-b ADDRESS] [-p PORT] [-H HOST]
 curl_impersonate fingerprint import NAME FILE...
 curl_impersonate fingerprint tls-client PROFILE...
 curl_impersonate fingerprint wreq PLATFORM PROFILE...
-curl_impersonate fingerprint list | show NAME | rm NAME... | verify NAME...
+curl_impersonate fingerprint list | show NAME | rm NAME... | verify NAME... [--http3]
 ```
 
 - `capture` runs a local browser headless (or `--headed`) against a [capture](impersonation.md#capturing-fingerprints) and stores its fingerprint.
@@ -90,5 +90,6 @@ curl_impersonate fingerprint list | show NAME | rm NAME... | verify NAME...
 - `import` reads TrackMe JSON files, one per connection.
 - `tls-client` and `wreq` replay the profiles of [bogdanfinn/tls-client](https://github.com/bogdanfinn/tls-client) and [wreq-util](https://github.com/0x676e67/wreq-util) against a capture; build their helpers from `tools/` (`go build -o tls-client-capture ./tools/tls-client`, `cargo build --release --manifest-path tools/wreq/Cargo.toml`) and put `tls-client-capture` / `wreq-capture` on `PATH`. tls-client profiles carry no HTTP headers, so those fingerprints have none.
 - `verify` exits with 1 when a fingerprint is not reproduced.
+- `--http3` also captures (`capture`) or checks (`verify`) the HTTP/3 and QUIC fields; it needs `quic-capture` on `PATH` (`go build -o quic-capture ./tools/quic-capture`).
 
 `-t SECONDS` sets the capture timeout (default 60). The `fingerprint` prefix may be left out.

@@ -80,11 +80,14 @@ module CurlImpersonate
     @close_sent = false
     @close_received = false
     @close_deadline : Time::Instant?
+    @terminated = false
+    @failures = 0
+    @retry_at : Time::Instant?
     @wake_read : Int32
     @wake_write : Int32
     @context : Fiber::ExecutionContext::Isolated
 
-    protected def initialize(@curl : Curl, @max_message_size : Int32)
+    protected def initialize(@curl : Curl, @max_message_size : Int32, @autoclose : Bool, @retry : Retry?)
       @curl.setopt(Opt::CONNECT_ONLY, 2)
       @curl.setopt(Opt::TCP_NODELAY, true)
       pipe = StaticArray(LibC::Int, 2).new(0)
@@ -158,7 +161,8 @@ module CurlImpersonate
       transmit(message.to_slice, PONG)
     end
 
-    # Dispatches incoming messages to the handlers until the connection closes.
+    # Dispatches incoming messages to the handlers until the peer's close frame arrives or the
+    # connection ends.
     #
     # Raises `WebSocketError` when the connection fails or a message exceeds the
     # `max_message_size` of `Session#websocket`, and `WebSocketClosed` when the peer drops the
@@ -167,12 +171,13 @@ module CurlImpersonate
       @on_open.try &.call
       while frame = next_frame(nil)
         dispatch(frame)
+        break if frame.flags & CLOSE != 0
       end
       raise_failure
     end
 
     # Returns the next message, a `String` for text and `Bytes` for binary, or `nil` once the
-    # connection is closed.
+    # peer's close frame arrives or the connection is closed.
     #
     # Pings, pongs and the close frame go to their handlers meanwhile. Raises
     # `WebSocketTimeout` when no message arrives within *timeout*, and the errors of `#run`.
@@ -182,6 +187,7 @@ module CurlImpersonate
         flags = frame.flags
         if flags & CONTROL != 0
           dispatch(frame)
+          return if flags & CLOSE != 0
         elsif flags & BINARY != 0
           return frame.data
         else
@@ -207,6 +213,17 @@ module CurlImpersonate
         return
       end
       sender.reply.receive
+      @context.wait
+    end
+
+    # Drops the connection at once, without the close handshake.
+    #
+    # `#close_code` becomes `CloseCode::AbnormalClosure` unless the peer's close frame already
+    # arrived. Does nothing when the connection is already closed.
+    def terminate : Nil
+      post { @terminated = true }
+    rescue WebSocketClosed
+    else
       @context.wait
     end
 
@@ -313,13 +330,14 @@ module CurlImpersonate
       socket = @curl.getinfo(Info::ACTIVESOCKET).as(Int64).to_i32
       loop do
         run_commands
+        break if @terminated
         flush_sends
         break if closed_cleanly?
         receive_frames if readable?
         break if closed_cleanly? || @lock.synchronize { @finished }
         timeout = close_wait_ms
         break if timeout == 0
-        wait(socket, timeout)
+        wait(socket, retry_wait_ms(timeout))
       end
     rescue ex
       @lock.synchronize { @error ||= ex }
@@ -352,9 +370,22 @@ module CurlImpersonate
     end
 
     # Frames are read while the inbox has room, and always while closing so that the peer's
-    # close frame is seen even when `#close` is called from a handler.
+    # close frame is seen even when `#close` is called from a handler; never while a failed
+    # receive waits for its retry.
     private def readable? : Bool
+      if retry_at = @retry_at
+        return false if Time.instant < retry_at
+        @retry_at = nil
+      end
       @closing || !@lock.synchronize { @reader_blocked }
+    end
+
+    # Shortens the poll *timeout* to the pending receive retry.
+    private def retry_wait_ms(timeout : Int32) : Int32
+      retry_at = @retry_at
+      return timeout unless retry_at
+      remaining = (retry_at - Time.instant).total_milliseconds.ceil.to_i.clamp(0, Int32::MAX)
+      timeout < 0 ? remaining : Math.min(timeout, remaining)
     end
 
     # Milliseconds left to wait for the peer's close frame, or -1 when not closing.
@@ -371,10 +402,12 @@ module CurlImpersonate
         code = LibCurl.ws_recv(@curl.handle, @buffer, @buffer.size, pointerof(received), pointerof(meta))
         return if transient?(code)
         if code.got_nothing?
-          finish(@close_sent ? nil : WebSocketClosed.new("Connection closed by peer", code))
+          finish(@close_sent || @close_received ? nil : WebSocketClosed.new("Connection closed by peer", code))
           return
         end
+        return if retry_receive?(code)
         raise Error.from(code, @curl.error_message, "receive WebSocket frame") unless code.ok?
+        @failures = 0
         frame = meta.value
         flags = frame.flags.to_i32
         chunk = @buffer[0, received]
@@ -400,6 +433,16 @@ module CurlImpersonate
       end
     end
 
+    # Schedules another receive after a failed one while the `Retry` of `Session#websocket`
+    # allows it.
+    private def retry_receive?(code : Code) : Bool
+      retry = @retry
+      return false unless retry && code.recv_error? && @failures < retry.count
+      @failures += 1
+      @retry_at = Time.instant + retry.wait_before(@failures)
+      true
+    end
+
     # Drops the message being received and closes the connection with `MessageTooBig`.
     private def reject_message : Nil
       @message.clear
@@ -413,7 +456,7 @@ module CurlImpersonate
     # Queues *frame* for `#run`; returns `true` when reading must stop.
     private def deliver(frame : Frame) : Bool
       if frame.flags & CLOSE != 0
-        @sends << Sender.new(frame.data[0, Math.min(frame.data.size, 2)], CLOSE) unless @closing
+        @sends << Sender.new(frame.data[0, Math.min(frame.data.size, 2)], CLOSE) if @autoclose && !@closing
         @closing = true
         @close_received = true
         code, reason = WebSocket.close_status(frame.data)

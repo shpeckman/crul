@@ -101,3 +101,49 @@ describe "CurlImpersonate::WebSocket messages" do
     end
   end
 end
+
+describe "CurlImpersonate::WebSocket closing" do
+  it "answers the peer's close frame by default" do
+    CurlImpersonate::Session.open do |session|
+      ws = session.websocket(TestServer.ws_url("/ws-closer"))
+      ws.send("quit")
+      ws.receive(5.seconds).should be_nil
+      ws.close_code.should eq CurlImpersonate::WebSocket::CloseCode::GoingAway
+      ws.close_reason.should eq "done"
+      ws.close
+    end
+  end
+
+  it "leaves the peer's close frame unanswered with autoclose false" do
+    CurlImpersonate::Session.open do |session|
+      ws = session.websocket(TestServer.ws_url("/ws-closer"), autoclose: false)
+      ws.send("quit")
+      ws.receive(5.seconds).should be_nil
+      ws.close_code.should eq CurlImpersonate::WebSocket::CloseCode::GoingAway
+      ws.close
+      ws.closed?.should be_true
+    end
+  end
+
+  it "terminates without the close handshake" do
+    CurlImpersonate::Session.open do |session|
+      ws = session.websocket(TestServer.ws_url("/ws-mute"))
+      elapsed = Time.measure { ws.terminate }
+      elapsed.should be < 500.milliseconds
+      ws.closed?.should be_true
+      ws.close_code.should eq CurlImpersonate::WebSocket::CloseCode::AbnormalClosure
+      ws.terminate
+      expect_raises(CurlImpersonate::WebSocketClosed) { ws.send("late") }
+    end
+  end
+
+  it "stops run when terminated from a handler" do
+    CurlImpersonate::Session.open do |session|
+      ws = session.websocket(TestServer.ws_url, receive_retry: 2)
+      ws.on_message { ws.terminate }
+      ws.send("hi")
+      ws.run
+      ws.closed?.should be_true
+    end
+  end
+end

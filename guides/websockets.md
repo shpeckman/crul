@@ -35,6 +35,16 @@ A message larger than `max_message_size` (4 MiB by default) closes the connectio
 
 `WebSocket#close` waits up to five seconds for the peer's close frame; messages arriving in the meantime are dropped. `#close_code` and `#close_reason` then hold what the peer sent: `CloseCode::NoStatusReceived` for a close frame without status, `CloseCode::AbnormalClosure` when the connection ended without a close frame. `#close_code` is `nil` while the connection is open.
 
+`WebSocket#terminate` drops the connection at once without a close handshake; `#close_code` becomes `CloseCode::AbnormalClosure` unless the peer's close frame already arrived.
+
+By default a close frame from the peer is answered at once. With `autoclose: false` it is not; the connection stays half-closed until `#close` sends the reply:
+
+```crystal
+ws = session.websocket(url, autoclose: false, receive_retry: CurlImpersonate::Retry.new(3, delay: 300.milliseconds, backoff: :exponential))
+```
+
+`receive_retry` (a `Retry` or a retry count) receives again after a failed receive instead of closing the connection, waiting as the `retry:` option does.
+
 ## Errors
 
 - `WebSocketError`: the handshake failed, or a message exceeded `max_message_size`.

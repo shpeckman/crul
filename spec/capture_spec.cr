@@ -72,6 +72,42 @@ describe CurlImpersonate::Capture do
     end
   end
 
+  it "captures and verifies HTTP/3 and QUIC fields" do
+    unless Process.find_executable("quic-capture")
+      pending!("quic-capture is not on PATH")
+    end
+    with_config_dir do
+      CurlImpersonate::Capture.open(http3: true) do |capture|
+        capture.http3?.should be_true
+        2.times do
+          CurlImpersonate::Session.open(impersonate: "chrome", verify: capture.ca_certificate) do |session|
+            session.get(capture.url("h3")).status_code.should eq 200
+            response = session.get(capture.url("h3"), http_version: CurlImpersonate::HttpVersion::V3ONLY)
+            response.http_version.should eq CurlImpersonate::HttpVersion::V3
+          end
+        end
+        fingerprint = capture.fingerprint("h3", http3: true, timeout: 10.seconds)
+        fingerprint.http3_settings.should end_with "GREASE"
+        fingerprint.http3_pseudo_headers_order.should eq "masp"
+        fingerprint.http3_tls_extension_order.should_not be_empty
+        fingerprint.quic_transport_parameters.should contain "15:AUTO"
+
+        capture.verify(fingerprint, timeout: 10.seconds).should be_empty
+      end
+    end
+  end
+
+  it "requires http3: true for HTTP/3 capture" do
+    with_config_dir do
+      CurlImpersonate::Capture.open do |capture|
+        capture.http3?.should be_false
+        expect_raises(ArgumentError, /HTTP\/3 capture is off/) do
+          capture.fingerprint("h3", http3: true, timeout: 200.milliseconds)
+        end
+      end
+    end
+  end
+
   it "times out without connections" do
     with_config_dir do
       CurlImpersonate::Capture.open do |capture|

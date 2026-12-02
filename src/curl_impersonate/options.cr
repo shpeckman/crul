@@ -13,6 +13,18 @@ module CurlImpersonate
     V3ONLY             = 31
   end
 
+  # Redirect policy for the `follow_redirects:` option; `true` means `All`.
+  enum Follow
+    # Follows every redirect and keeps a custom request method, such as `PUT`, on each hop.
+    All = 1
+    # Follows redirects and drops a custom request method after a 301, 302 or 303.
+    ObeyCode = 2
+    # Follows redirects and uses a custom request method on the first request only.
+    FirstOnly = 3
+    # Follows redirects but refuses those to private or internal IP addresses.
+    Safe = 4
+  end
+
   # Retry policy for the `retry:` option: failed requests are sent again up to `#count` times.
   #
   # The wait before retry *n* is `#delay` × *n* with `Backoff::Linear` or `#delay` × 2^(*n*-1)
@@ -58,7 +70,7 @@ module CurlImpersonate
     getter proxy_auth : {String, String}?
     getter timeout : Time::Span?
     getter connect_timeout : Time::Span?
-    getter follow_redirects : Bool?
+    getter follow_redirects : Bool | Follow | Nil
     getter max_redirects : Int32?
     getter verify : Bool | String | Nil
     getter http_version : HttpVersion?
@@ -84,6 +96,7 @@ module CurlImpersonate
     getter quote : String | Bool | Nil
     getter discard_cookies : Bool?
     getter cache : Cache?
+    getter debug : Bool?
 
     DEFAULTS = new(
       timeout: 30.seconds,
@@ -97,6 +110,7 @@ module CurlImpersonate
       default_encoding: "utf-8",
       quote: "",
       discard_cookies: false,
+      debug: false,
     )
 
     def initialize(*,
@@ -109,7 +123,7 @@ module CurlImpersonate
                    @proxy_auth : {String, String}? = nil,
                    @timeout : Time::Span? = nil,
                    @connect_timeout : Time::Span? = nil,
-                   @follow_redirects : Bool? = nil,
+                   @follow_redirects : Bool | Follow | Nil = nil,
                    @max_redirects : Int32? = nil,
                    @verify : Bool | String | Nil = nil,
                    @http_version : HttpVersion? = nil,
@@ -134,7 +148,8 @@ module CurlImpersonate
                    @default_encoding : String? = nil,
                    @quote : String | Bool | Nil = nil,
                    @discard_cookies : Bool? = nil,
-                   cache : Cache | Time::Span | Nil = nil)
+                   cache : Cache | Time::Span | Nil = nil,
+                   @debug : Bool? = nil)
       raise ArgumentError.new("Pass either proxy or proxies, not both") if @proxy && @proxies
       @params = params.is_a?(Hash) ? URI::Params.new(params.transform_values { |value| [value] }) : params
       @headers = headers.is_a?(Hash) ? HTTP::Headers.new.tap { |h| headers.each { |name, value| h[name] = value } } : headers

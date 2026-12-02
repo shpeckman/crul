@@ -29,7 +29,8 @@ class CurlImpersonate::Capture
     getter hello : Hello?
     getter request : Request?
 
-    def initialize(@socket : IO, @context : OpenSSL::SSL::Context::Server, @page : Request -> String)
+    # *alt_svc* is sent as the `Alt-Svc` response header when set.
+    def initialize(@socket : IO, @context : OpenSSL::SSL::Context::Server, @page : Request -> String, @alt_svc : String? = nil)
     end
 
     # Serves the connection and closes it. Errors end the connection silently: clients abort
@@ -59,7 +60,9 @@ class CurlImpersonate::Capture
       end
       @request = request
       body = @page.call(request)
-      io << "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: #{body.bytesize}\r\nConnection: close\r\n\r\n" << body
+      io << "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: #{body.bytesize}\r\n"
+      @alt_svc.try { |alt_svc| io << "Alt-Svc: " << alt_svc << "\r\n" }
+      io << "Connection: close\r\n\r\n" << body
       io.flush
     end
 
@@ -136,7 +139,9 @@ class CurlImpersonate::Capture
       request.target = request.headers.find { |(name, _)| name == ":path" }.try(&.[1]) || "/"
       @request = request
       body = @page.call(request).to_slice
-      headers = Hpack.encode(200, {"content-type" => "text/html; charset=utf-8", "content-length" => body.size.to_s})
+      fields = {"content-type" => "text/html; charset=utf-8", "content-length" => body.size.to_s}
+      @alt_svc.try { |alt_svc| fields["alt-svc"] = alt_svc }
+      headers = Hpack.encode(200, fields)
       write_frame(io, HEADERS, END_HEADERS, stream, headers)
       body.each_slice(MAX_FRAME).with_index do |chunk, index|
         last = (index + 1) * MAX_FRAME >= body.size

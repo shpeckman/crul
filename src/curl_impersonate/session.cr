@@ -119,16 +119,21 @@ module CurlImpersonate
     # and cookies.
     #
     # A received message larger than *max_message_size* bytes closes the connection with
-    # `WebSocket::CloseCode::MessageTooBig`. *options* override the session options for the
-    # handshake. Raises `WebSocketError` when the handshake fails.
-    def websocket(url : String, *, max_message_size : Int32 = DEFAULT_MAX_MESSAGE_SIZE, **options) : WebSocket
+    # `WebSocket::CloseCode::MessageTooBig`. With *autoclose* false the peer's close frame is
+    # not answered until `WebSocket#close` is called. *receive_retry* retries a failed receive
+    # (an Int32 is the retry count); its delays apply as in the `retry:` option.
+    # *options* override the session options for the handshake. Raises `WebSocketError` when
+    # the handshake fails.
+    def websocket(url : String, *, max_message_size : Int32 = DEFAULT_MAX_MESSAGE_SIZE,
+                  autoclose : Bool = true, receive_retry : Retry | Int32 | Nil = nil, **options) : WebSocket
       raise ArgumentError.new("max_message_size must be > 0") if max_message_size < 1
+      receive_retry = Retry.new(receive_retry) if receive_retry.is_a?(Int32)
       options = @options.merge(Options.new(**options))
       curl = Curl.new
       begin
         configure(curl, "GET", resolve_url(url, options), Payload.new(nil, nil, nil, nil), options, stream: true)
         @driver.exec { @cookies.seed(curl) }
-        socket = WebSocket.new(curl, max_message_size)
+        socket = WebSocket.new(curl, max_message_size, autoclose, receive_retry)
       rescue ex
         curl.close
         raise ex
@@ -136,6 +141,14 @@ module CurlImpersonate
       changes = socket.cookie_changes
       @driver.exec { @cookies.collect(changes) } unless options.discard_cookies
       socket
+    end
+
+    # Keeps the session's idle connections open, sending an HTTP/2 PING on each connection not
+    # kept alive in the last minute.
+    #
+    # Call it periodically for a session that waits long between requests.
+    def upkeep : Nil
+      @driver.upkeep
     end
 
     # Aborts requests in flight and frees the session's connections.
@@ -337,7 +350,8 @@ module CurlImpersonate
         end
       end
       options.connect_timeout.try { |timeout| curl.setopt(Opt::CONNECTTIMEOUT_MS, timeout.total_milliseconds.to_i64) }
-      curl.setopt(Opt::FOLLOWLOCATION, options.follow_redirects || false)
+      follow = options.follow_redirects
+      curl.setopt(Opt::FOLLOWLOCATION, follow.is_a?(Follow) ? follow.value : follow == true)
       options.max_redirects.try { |count| curl.setopt(Opt::MAXREDIRS, count) }
       case verify = options.verify
       when false
@@ -346,7 +360,13 @@ module CurlImpersonate
       when String
         curl.setopt(Opt::CAINFO, verify)
         curl.setopt(Opt::PROXY_CAINFO, verify)
+      when true
+        if options.trust_env && (bundle = Session.environment_ca_bundle)
+          curl.setopt(Opt::CAINFO, bundle)
+          curl.setopt(Opt::PROXY_CAINFO, bundle)
+        end
       end
+      curl.on_debug { |type, data| Session.print_debug(STDERR, type, data) } if options.debug
       options.cert.try do |(cert, key, password)|
         curl.setopt(Opt::SSLCERT, cert)
         key.try { |path| curl.setopt(Opt::SSLKEY, path) }
@@ -362,6 +382,46 @@ module CurlImpersonate
       elsif !Session.without_accept_encoding?(options.impersonate)
         curl.setopt(Opt::ACCEPT_ENCODING, "gzip, deflate, br, zstd")
       end
+    end
+
+    private CA_BUNDLE_VARIABLES = {"SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE"}
+
+    # Returns the first CA bundle named by the environment that exists.
+    protected def self.environment_ca_bundle : String?
+      CA_BUNDLE_VARIABLES.each do |name|
+        path = ENV[name]?
+        return path if path && !path.empty? && File.file?(path)
+      end
+    end
+
+    private DEBUG_PREFIXES = {
+      Curl::DebugType::Text       => "*",
+      Curl::DebugType::HeaderIn   => "<",
+      Curl::DebugType::HeaderOut  => ">",
+      Curl::DebugType::DataIn     => "< DATA",
+      Curl::DebugType::DataOut    => "> DATA",
+      Curl::DebugType::SslDataIn  => "< SSL",
+      Curl::DebugType::SslDataOut => "> SSL",
+    }
+    private DEBUG_SHOWN_BYTES = 40
+
+    # Writes one libcurl debug message to *io* in the style of `curl --verbose`.
+    protected def self.print_debug(io : IO, type : Curl::DebugType, data : Bytes) : Nil
+      prefix = DEBUG_PREFIXES[type]
+      text = String.build do |str|
+        case type
+        when .text?, .header_in?, .header_out?
+          String.new(data).each_line(chomp: true) { |line| str << prefix << ' ' << line << '\n' }
+        else
+          str << prefix << ' ' << data.size << " bytes"
+          if type.ssl_data_in? || type.ssl_data_out?
+            str << ": " << data[0, Math.min(data.size, DEBUG_SHOWN_BYTES)].hexstring
+            str << "..." if data.size > DEBUG_SHOWN_BYTES
+          end
+          str << '\n'
+        end
+      end
+      io.print(text)
     end
 
     # A fingerprint without Accept-Encoding must not gain one.

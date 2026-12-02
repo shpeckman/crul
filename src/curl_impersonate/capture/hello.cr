@@ -17,6 +17,7 @@ class CurlImpersonate::Capture
     property key_shares = 0
     property record_size_limit : Int32? = nil
     property trust_anchors : Array(String)? = nil
+    property transport_parameters : Bytes? = nil
 
     HANDSHAKE_RECORD = 22_u8
     CLIENT_HELLO     =  1_u8
@@ -69,20 +70,23 @@ class CurlImpersonate::Capture
 
     protected def extension(type : UInt16, data : Reader) : Nil
       case type
-      when 10            then @groups = data.vector(2).u16s
-      when 13            then @signature_algorithms = data.vector(2).u16s
-      when 16            then @alpn = data.vector(2).strings
-      when 27            then @cert_compression = data.vector(1).u16s
-      when 28            then @record_size_limit = data.u16.to_i
-      when 34            then @delegated_credentials = data.vector(2).u16s
-      when 43            then @versions = data.vector(1).u16s
-      when 51            then @key_shares = data.vector(2).key_share_groups.count { |group| !Hello.grease?(group) }
-      when TRUST_ANCHORS then @trust_anchors = data.vector(2).trust_anchor_ids
+      when 10                        then @groups = data.vector(2).u16s
+      when 13                        then @signature_algorithms = data.vector(2).u16s
+      when 16                        then @alpn = data.vector(2).strings
+      when 27                        then @cert_compression = data.vector(1).u16s
+      when 28                        then @record_size_limit = data.u16.to_i
+      when 34                        then @delegated_credentials = data.vector(2).u16s
+      when 43                        then @versions = data.vector(1).u16s
+      when 51                        then @key_shares = data.vector(2).key_share_groups.count { |group| !Hello.grease?(group) }
+      when TRUST_ANCHORS             then @trust_anchors = data.vector(2).trust_anchor_ids
+      when QUIC_TRANSPORT_PARAMETERS then @transport_parameters = data.rest
       end
     end
 
     # TLS Trust Anchor Identifiers (draft-ietf-tls-trust-anchor-ids).
     TRUST_ANCHORS = 0xca34_u16
+
+    QUIC_TRANSPORT_PARAMETERS = 57_u16
 
     # Returns whether *value* is a GREASE value (RFC 8701).
     def self.grease?(value : UInt16) : Bool
@@ -105,6 +109,10 @@ class CurlImpersonate::Capture
 
       def u16 : UInt16
         IO::ByteFormat::BigEndian.decode(UInt16, take(2))
+      end
+
+      def rest : Bytes
+        take(@data.size - @position)
       end
 
       def skip(count : Int) : Nil

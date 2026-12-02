@@ -27,6 +27,7 @@ module CurlImpersonate::CLI::FingerprintCommand
   def self.run(arguments : Array(String), output : IO = STDOUT, error : IO = STDERR) : Int32
     name = nil
     headed = false
+    http3 = false
     timeout = 60.seconds
     bind = "0.0.0.0"
     port = 0
@@ -36,6 +37,7 @@ module CurlImpersonate::CLI::FingerprintCommand
       options.banner = USAGE
       options.on("-n NAME", "--name NAME", "Store the fingerprint under NAME (capture)") { |value| name = value }
       options.on("--headed", "Show the browser window (capture)") { headed = true }
+      options.on("--http3", "Also capture HTTP/3 and QUIC (capture, verify; needs quic-capture on PATH)") { http3 = true }
       options.on("-t SECONDS", "--timeout SECONDS", "Wait at most SECONDS (default 60)") { |value| timeout = value.to_f.seconds }
       options.on("-b ADDRESS", "--bind ADDRESS", "Listen address (serve, default 0.0.0.0)") { |value| bind = value }
       options.on("-p PORT", "--port PORT", "Listen port (serve, default random)") { |value| port = value.to_i }
@@ -56,8 +58,8 @@ module CurlImpersonate::CLI::FingerprintCommand
       case command
       when "capture"
         browser = commands.first? || raise ArgumentError.new("capture needs a BROWSER")
-        Capture.open do |capture|
-          fingerprint = capture.browser(browser, headed: headed, timeout: timeout)
+        Capture.open(http3: http3) do |capture|
+          fingerprint = capture.browser(browser, headed: headed, http3: http3, timeout: timeout)
           save(fingerprint, chosen_name || default_name(fingerprint, browser), capture.warnings, output, error)
         end
       when "serve"
@@ -95,7 +97,7 @@ module CurlImpersonate::CLI::FingerprintCommand
       when "verify"
         raise ArgumentError.new("verify needs a NAME") if commands.empty?
         failed = false
-        Capture.open do |capture|
+        Capture.open(http3: http3) do |capture|
           commands.each do |stored|
             differences = capture.verify(Fingerprint.load(stored), name: stored, timeout: timeout)
             failed ||= !differences.empty?

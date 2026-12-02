@@ -20,6 +20,7 @@ module CurlImpersonate
     @multi : LibCurl::CURLM
     @share : LibCurl::CURLSH
     @cookie_handle : Curl?
+    @upkeep_handle : Curl?
     @commands = Deque(->).new
     @lock = Mutex.new
     @transfers = {} of LibCurl::CURL => {Curl, Channel(Code)}
@@ -86,6 +87,16 @@ module CurlImpersonate
       @cookie_handle ||= Curl.new.tap(&.setopt(Opt::COOKIEFILE, ""))
     end
 
+    # Keeps the idle connections of the share alive; a no-op without a share.
+    def upkeep : Nil
+      return if @share.null?
+      exec do
+        handle = @upkeep_handle ||= Curl.new.tap { |curl| LibCurl.easy_setopt(curl.handle, Opt::SHARE, @share) }
+        code = LibCurl.easy_upkeep(handle.handle)
+        raise Error.from(code, action: "upkeep") unless code.ok?
+      end
+    end
+
     # Aborts transfers in flight, stops the thread and frees the handles.
     def close : Nil
       @lock.synchronize do
@@ -98,7 +109,7 @@ module CurlImpersonate
 
     protected def self.create_share : LibCurl::CURLSH
       share = LibCurl.share_init
-      {LibCurl::LOCK_DATA_DNS, LibCurl::LOCK_DATA_SSL_SESSION}.each do |data|
+      {LibCurl::LOCK_DATA_DNS, LibCurl::LOCK_DATA_SSL_SESSION, LibCurl::LOCK_DATA_CONNECT}.each do |data|
         LibCurl.share_setopt(share, LibCurl::SHOPT_SHARE, data)
       end
       share
@@ -164,6 +175,7 @@ module CurlImpersonate
       end
       @transfers.clear
       @cookie_handle.try &.close
+      @upkeep_handle.try &.close
       LibCurl.multi_cleanup(@multi)
       LibCurl.share_cleanup(@share) unless @share.null?
     end

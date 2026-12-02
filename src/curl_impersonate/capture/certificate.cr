@@ -1,3 +1,4 @@
+require "digest/sha256"
 require "file_utils"
 require "socket"
 
@@ -41,6 +42,13 @@ class CurlImpersonate::Capture
       {ca_certificate, certificate, key}
     end
 
+    # Returns the base64 SHA-256 hash of the public key of the PEM *certificate* file.
+    def self.spki_hash(certificate : String) : String
+      public_key = openssl("x509", "-in", certificate, "-noout", "-pubkey")
+      der = openssl("pkey", "-pubin", "-outform", "der", input: IO::Memory.new(public_key))
+      Digest::SHA256.base64digest(der)
+    end
+
     private def self.alt_names(hostname : String) : String
       names = ["DNS:localhost", "IP:127.0.0.1", "IP:::1"]
       if Socket::IPAddress.valid?(hostname)
@@ -51,11 +59,13 @@ class CurlImpersonate::Capture
       names.uniq.join(',')
     end
 
-    private def self.openssl(*arguments : String) : Nil
+    private def self.openssl(*arguments : String, input : IO? = nil) : String
       executable = Process.find_executable("openssl") || raise Error.new("Creating capture certificates requires the openssl command")
+      output = IO::Memory.new
       error = IO::Memory.new
-      status = Process.run(executable, arguments.to_a, error: error)
+      status = Process.run(executable, arguments.to_a, input: input || Process::Redirect::Close, output: output, error: error)
       raise Error.new("openssl #{arguments.first} failed: #{error.to_s.strip}") unless status.success?
+      output.to_s
     end
   end
 end
