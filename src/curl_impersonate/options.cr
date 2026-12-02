@@ -126,6 +126,9 @@ module CurlImpersonate
           @{{ivar.id}} = other.@{{ivar.id}} unless other.@{{ivar.id}}.nil?
         {% end %}
       {% end %}
+      if (target = other.@impersonate).is_a?(String) && !TARGETS.includes?(Impersonate.resolve(target))
+        @impersonate = Fingerprint.load?(target) || target
+      end
     end
 
     # Returns the session part of these options and the cookies, which the session keeps in

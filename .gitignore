@@ -4,3 +4,4 @@
 /.shards/
 /ext/
 *.dwarf
+/tools/wreq/target/

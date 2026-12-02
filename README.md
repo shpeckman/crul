@@ -124,6 +124,56 @@ fingerprint = CurlImpersonate::Fingerprint.from_json(File.read("chrome.json"))
 session = CurlImpersonate::Session.new(impersonate: fingerprint)
 ```
 
+### Stored fingerprints
+
+Fingerprints saved with `Fingerprint#save(name)` live in `fingerprints.json` in the config directory: `$IMPERSONATE_CONFIG_DIR`, else `$XDG_CONFIG_HOME/impersonate`, else `~/.config/impersonate`. The file uses curl_cffi's format, so files from curl_cffi work too. A stored name works as `impersonate` target; built-in targets take precedence.
+
+```crystal
+fingerprint.save("my-chrome")
+CurlImpersonate.get(url, impersonate: "my-chrome")
+CurlImpersonate::Fingerprint.stored    # => {"my-chrome" => #<CurlImpersonate::Fingerprint ...>}
+CurlImpersonate::Fingerprint.load("my-chrome")
+CurlImpersonate::Fingerprint.delete("my-chrome")
+```
+
+### Capturing fingerprints
+
+`require "curl_impersonate/capture"` adds `CurlImpersonate::Capture`, a local HTTPS server that records the TLS ClientHello and the HTTP/2 settings, priority and headers of clients that connect to it, and turns them into a `Fingerprint`. It needs the `openssl` command to create its CA and certificate, kept in `capture/` under the config directory.
+
+```crystal
+require "curl_impersonate/capture"
+
+CurlImpersonate::Capture.open do |capture|
+  capture.browser("firefox").save("firefox")       # headless local browser
+  puts capture.url("phone")                        # open this on another device...
+  capture.fingerprint("phone").save("phone")       # ...and wait for it
+  capture.verify(CurlImpersonate::Fingerprint.load("firefox")) # => [] when reproduced
+end
+```
+
+- `#browser` runs `chrome`, `chromium`, `firefox`, `edge`, `brave`, `opera` or an executable path headless with a temporary profile. Firefox needs `certutil` (NSS tools).
+- `#fingerprint(name, connections: 2)` waits for two connections to `#url(name)` so it can tell whether the client permutes its TLS extensions. Pages that load first time request themselves again.
+- Other devices must trust `#ca_certificate` or accept the certificate warning; pass `bind: "0.0.0.0", hostname: "<lan-ip>"` to `.new`.
+- `#verify` impersonates a fingerprint against the capture and returns the fields libcurl-impersonate did not reproduce.
+- Values libcurl-impersonate cannot send (some ciphers, groups, signature algorithms, extensions) are skipped and listed in `#warnings`.
+- `Capture.import(documents)` reads TrackMe JSON, as returned by `https://tls.peet.ws/api/all`, one document per connection.
+- HTTP/3 is not captured.
+
+### Command line
+
+`shards build` builds `bin/curl_impersonate`:
+
+```
+curl_impersonate fingerprint capture BROWSER [-n NAME] [--headed]
+curl_impersonate fingerprint serve NAME [-b ADDRESS] [-p PORT] [-H HOST]
+curl_impersonate fingerprint import NAME FILE...
+curl_impersonate fingerprint tls-client PROFILE...
+curl_impersonate fingerprint wreq PLATFORM PROFILE...
+curl_impersonate fingerprint list | show NAME | rm NAME... | verify NAME...
+```
+
+`serve` prints a URL for phones and other devices on the LAN and saves the first device that opens it. `tls-client` and `wreq` replay the profiles of [bogdanfinn/tls-client](https://github.com/bogdanfinn/tls-client) and [wreq-util](https://github.com/0x676e67/wreq-util) against a capture; build their helpers from `tools/` (`go build -o tls-client-capture ./tools/tls-client`, `cargo build --release --manifest-path tools/wreq/Cargo.toml`) and put `tls-client-capture` / `wreq-capture` on `PATH`. tls-client profiles carry no HTTP headers, so those fingerprints have none. `verify` exits with 1 when a fingerprint is not reproduced; usage errors exit with 2.
+
 ### Responses
 
 ```crystal

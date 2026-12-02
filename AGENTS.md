@@ -31,11 +31,17 @@ s.websocket(url) # => CurlImpersonate::WebSocket, then on_message/send/run/close
 
 - Request methods: `get post put patch delete head options request websocket`; every option of the README table can be passed per session or per request.
 - Body args are mutually exclusive by precedence: `json` > `form` > `body` > `multipart`.
-- `impersonate:` accepts a target string (`CurlImpersonate::TARGETS`, aliases in `TARGET_ALIASES`) or a `CurlImpersonate::Fingerprint` (JSON::Serializable, curl_cffi fingerprint field names).
+- `impersonate:` accepts a target string (`CurlImpersonate::TARGETS`, aliases in `TARGET_ALIASES`), the name of a stored fingerprint, or a `CurlImpersonate::Fingerprint` (JSON::Serializable, curl_cffi fingerprint field names).
+- Stored fingerprints: `fingerprints.json` (curl_cffi format) in `$IMPERSONATE_CONFIG_DIR` | `$XDG_CONFIG_HOME/impersonate` | `~/.config/impersonate`; `Fingerprint#save(name)`, `.load(name)`, `.load?`, `.stored`, `.delete`, `#differences(other)`.
+- Capture (separate require `curl_impersonate/capture`): `Capture.open { |c| c.browser("firefox") }`, `c.url(name)` + `c.fingerprint(name)` for other devices, `c.verify(fp)` → differing field names, `Capture.import([trackme_json])`. Needs `openssl` CLI; Firefox capture needs `certutil`. Skipped values in `c.warnings`.
 - `ja3:`, `akamai:`, `perk:`, `extra_fp: CurlImpersonate::ExtraFingerprint.new(...)` apply after `impersonate`; `http_version:` applies last.
 - `retry:` Int32 or `CurlImpersonate::Retry.new(count, delay:, jitter:, backoff: :linear | :exponential)`; retries only `RequestError`. A streamed `IO` body must be rewindable to retry.
 - `curl_options: {CurlImpersonate::Opt::VERBOSE => true}` sets raw libcurl options last.
 - Low level: `CurlImpersonate::Curl` (`setopt`, `getinfo`, `impersonate`, `on_body`, `on_header`, `perform`, `reset`, `close`); `Opt`, `Info`, `Code` enums cover all libcurl-impersonate options/infos/codes.
+
+## Command line
+
+`shards build` → `bin/curl_impersonate fingerprint capture BROWSER [-n NAME] [--headed] | serve NAME [-b ADDR] [-p PORT] [-H HOST] | import NAME FILE... | tls-client PROFILE... | wreq PLATFORM PROFILE... | list | show NAME | rm NAME... | verify NAME...` (`-t SECONDS` timeout, default 60). Exit 0 ok, 1 failure or unverified, 2 usage. `tls-client`/`wreq` need `tls-client-capture` / `wreq-capture` on PATH, built from the shard's `tools/tls-client` (Go) and `tools/wreq` (Rust).
 
 ## Outputs
 
@@ -46,7 +52,8 @@ s.websocket(url) # => CurlImpersonate::WebSocket, then on_message/send/run/close
 
 - Base `CurlImpersonate::Error` (`#code : Code?`). Transfer failures raise a `RequestError` subclass mapped from the libcurl code: `DNSError`, `ConnectionError`, `SSLError`, `CertificateVerifyError`, `TimeoutError`, `ProxyError`, `TooManyRedirects`, `InvalidURL`, `IncompleteRead`, `InterfaceError`, `UnrewindableBodyError`.
 - Message format: `Failed to perform, curl: (<code>) <detail>. See https://curl.se/libcurl/c/libcurl-errors.html for more details.`
-- `ImpersonateError`: unknown target (`Impersonating <target> is not supported`), malformed ja3/akamai/perk.
+- `ImpersonateError`: unknown target (`Impersonating <target> is not supported`), malformed ja3/akamai/perk, `Fingerprint not found: <name>`, invalid fingerprint store or TrackMe document.
+- `Capture#fingerprint`/`#browser` raise `TimeoutError` (`No capture of <name> within <span>: n of m connections`); `Capture.find_browser` raises `ArgumentError` (`Browser not found`).
 - `HTTPError` (`#response`): only with `raise_for_status: true` or `Response#raise_for_status`; message `<code> Client Error: <reason> for url: <url>` (Server Error for 5xx).
 - `WebSocketError`: handshake failure; `WebSocketClosed`: send after close, peer dropped without close frame.
 - Using a closed session raises `Error` ("Session is closed").
@@ -54,7 +61,7 @@ s.websocket(url) # => CurlImpersonate::WebSocket, then on_message/send/run/close
 ## Gotchas
 
 - Default `timeout` is 30 s for the whole transfer; streamed responses use it as connect timeout and maximum stall instead.
-- `Accept-Encoding: gzip, deflate, br, zstd` is always sent and bodies are decoded transparently.
+- `Accept-Encoding: gzip, deflate, br, zstd` is sent and bodies are decoded transparently, except when impersonating a `Fingerprint` whose headers lack Accept-Encoding.
 - Header with empty value sends an empty header (`Name;`); user headers replace impersonated defaults of the same name.
 - Each `Session` owns one background thread; each `WebSocket` owns another. Close them.
 - The streaming block's response is closed when the block returns; reading `body_io` afterwards fails. Leaving the block early cancels the transfer.

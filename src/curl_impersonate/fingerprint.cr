@@ -125,7 +125,7 @@ module CurlImpersonate
     @[Setting(opt: Opt::SSL_PERMUTE_EXTENSIONS)]
     property tls_permute_extensions : Bool = false
 
-    @[Setting(opt: Opt::TLS_TRUST_ANCHORS)]
+    @[Setting(opt: Opt::TLS_TRUST_ANCHORS, empty: true)]
     property tls_trust_anchors : Array(String)? = nil
 
     # Default request headers; request headers with the same name replace them.

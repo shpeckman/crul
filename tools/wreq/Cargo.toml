@@ -1,0 +1,12 @@
+[package]
+name = "wreq-capture"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Replays wreq-util emulation profiles against a curl_impersonate capture server"
+
+[dependencies]
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+wreq = "0.16"
+wreq-util = { version = "0.2", features = ["emulation-serde"] }

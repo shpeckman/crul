@@ -1,5 +1,5 @@
 name: curl_impersonate
-version: 0.1.1
+version: 0.1.2
 
 description: |
   HTTP client that impersonates browser TLS, HTTP/2 and HTTP/3 fingerprints,
@@ -11,6 +11,10 @@ authors:
 crystal: ">= 1.23.0"
 
 license: MIT
+
+targets:
+  curl_impersonate:
+    main: src/cli.cr
 
 scripts:
   postinstall: sh scripts/install.sh

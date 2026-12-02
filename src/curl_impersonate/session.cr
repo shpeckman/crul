@@ -307,7 +307,11 @@ module CurlImpersonate
         curl.setopt(Opt::CAINFO, verify)
         curl.setopt(Opt::PROXY_CAINFO, verify)
       end
-      curl.setopt(Opt::ACCEPT_ENCODING, "gzip, deflate, br, zstd")
+      # A fingerprint without Accept-Encoding must not gain one.
+      fingerprint = options.impersonate.as?(Fingerprint)
+      unless fingerprint && fingerprint.headers.none? { |name, _| name.compare("accept-encoding", case_insensitive: true) == 0 }
+        curl.setopt(Opt::ACCEPT_ENCODING, "gzip, deflate, br, zstd")
+      end
     end
 
     private def configure_fingerprint(curl : Curl, options : Options) : Nil
