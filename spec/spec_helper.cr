@@ -1,0 +1,59 @@
+require "spec"
+require "http/server"
+require "../src/curl_impersonate"
+
+module TestServer
+  class_getter address : String = start
+
+  def self.url(path : String = "/") : String
+    "#{address}#{path}"
+  end
+
+  def self.ws_url(path : String = "/ws") : String
+    "ws#{address.lchop("http")}#{path}"
+  end
+
+  private def self.start : String
+    sockets = HTTP::WebSocketHandler.new do |ws, _|
+      ws.on_message { |message| ws.send("echo:#{message}") }
+      ws.on_binary { |bytes| ws.send(bytes) }
+      ws.on_ping { |payload| ws.send("pinged:#{payload}") }
+    end
+    server = HTTP::Server.new([sockets]) { |context| handle(context) }
+    address = server.bind_tcp("127.0.0.1", 0)
+    spawn server.listen
+    "http://127.0.0.1:#{address.port}"
+  end
+
+  private def self.handle(context : HTTP::Server::Context) : Nil
+    request = context.request
+    response = context.response
+    case request.path
+    when "/echo"
+      response.content_type = "application/json"
+      {
+        method:  request.method,
+        query:   request.query,
+        body:    request.body.try(&.gets_to_end),
+        headers: request.headers.to_h.transform_values(&.join(", ")),
+      }.to_json(response)
+    when "/set-cookie"
+      response.cookies << HTTP::Cookie.new("sid", "abc", path: "/")
+      response.print "ok"
+    when "/redirect"
+      response.redirect("/echo")
+    when "/status"
+      response.status_code = request.query_params["code"].to_i
+    when "/big"
+      response.print "x" * 1_000_000
+    when "/latin1"
+      response.content_type = "text/plain; charset=iso-8859-1"
+      response.write Bytes[0x63, 0x61, 0x66, 0xE9]
+    when "/slow"
+      sleep 2.seconds
+      response.print "late"
+    else
+      response.status = :not_found
+    end
+  end
+end

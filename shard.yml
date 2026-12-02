@@ -1,0 +1,16 @@
+name: curl_impersonate
+version: 0.1.0
+
+description: |
+  HTTP client that impersonates browser TLS, HTTP/2 and HTTP/3 fingerprints,
+  built on libcurl-impersonate. A Crystal port of curl_cffi.
+
+authors:
+  - shpeckman
+
+crystal: ">= 1.23.0"
+
+license: MIT
+
+scripts:
+  postinstall: sh scripts/install.sh

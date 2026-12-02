@@ -1,0 +1,356 @@
+require "uri"
+require "json"
+
+module CurlImpersonate
+  # A set of requests that share options, cookies, connections and TLS sessions.
+  #
+  # Options given to `.new` apply to every request; the same options given to a request
+  # override them for that request, except `headers`, `params`, `cookies` and `curl_options`,
+  # which are merged. See the README for the list of options.
+  #
+  # ```
+  # CurlImpersonate::Session.open(impersonate: "chrome", base_url: "https://example.com") do |session|
+  #   session.post("/login", form: {"user" => "me", "password" => "secret"})
+  #   puts session.get("/account").body
+  # end
+  # ```
+  #
+  # Requests block only the calling fiber, so one session serves many fibers at once.
+  class Session
+    # Returns the cookies of the session.
+    getter cookies : CookieJar
+
+    @options : Options
+    @driver : Driver
+
+    # Creates a session whose *options* apply to every request; see `#request`.
+    def initialize(**options)
+      @options, manual = Options::DEFAULTS.merge(Options.new(**options)).split_cookies
+      @driver = Driver.new(share: true)
+      @cookies = CookieJar.new(@driver, manual)
+    end
+
+    # Creates a session, yields it and closes it when the block returns.
+    def self.open(**options, &)
+      session = new(**options)
+      begin
+        yield session
+      ensure
+        session.close
+      end
+    end
+
+    {% for method in %w(get post put patch delete head options) %}
+      # Sends a {{method.upcase.id}} request to *url* and returns the response.
+      #
+      # Accepts the same arguments as `#request`.
+      def {{method.id}}(url : String, **options) : Response
+        request({{method.upcase}}, url, **options)
+      end
+
+      # Sends a {{method.upcase.id}} request to *url* and yields the response, whose body
+      # streams through `Response#body_io` while the block reads it.
+      #
+      # Accepts the same arguments as `#request`.
+      def {{method.id}}(url : String, **options, &)
+        request({{method.upcase}}, url, **options) { |response| yield response }
+      end
+    {% end %}
+
+    # Sends a request and returns the response with its complete body.
+    #
+    # The request body is one of *body*, *form* (URL-encoded), *json* (any value with
+    # `#to_json`) or *multipart*. A *body* `IO` is streamed. Further *options* override the
+    # session options for this request.
+    #
+    # Raises the `RequestError` subclass that describes the failure, and `HTTPError` for 4xx
+    # and 5xx responses when the `raise_for_status` option is set.
+    def request(method : String, url : String, *,
+                body : String | Bytes | IO | Nil = nil,
+                form : Hash(String, String) | URI::Params | Nil = nil,
+                json = nil,
+                multipart : Multipart? = nil,
+                **options) : Response
+      payload = Payload.new(body, form, json, multipart)
+      options = @options.merge(Options.new(**options))
+      with_retry(options, payload) { fetch(method, url, payload, options) }
+    end
+
+    # Sends a request and yields the response, whose body streams through
+    # `Response#body_io`; the response is closed when the block returns.
+    #
+    # :ditto:
+    def request(method : String, url : String, *,
+                body : String | Bytes | IO | Nil = nil,
+                form : Hash(String, String) | URI::Params | Nil = nil,
+                json = nil,
+                multipart : Multipart? = nil,
+                **options, &)
+      payload = Payload.new(body, form, json, multipart)
+      options = @options.merge(Options.new(**options))
+      response = with_retry(options, payload) { open_stream(method, url, payload, options) }
+      begin
+        yield response
+      ensure
+        response.close
+      end
+    end
+
+    # Opens a WebSocket connection to *url* (`ws://` or `wss://`) with the session's options
+    # and cookies.
+    #
+    # *options* override the session options for the handshake. Raises `WebSocketError` when
+    # the handshake fails.
+    def websocket(url : String, **options) : WebSocket
+      options = @options.merge(Options.new(**options))
+      curl = Curl.new
+      begin
+        configure(curl, "GET", url, Payload.new(nil, nil, nil, nil), options, stream: true)
+        WebSocket.new(curl)
+      rescue ex
+        curl.close
+        raise ex
+      end
+    end
+
+    # Aborts requests in flight and frees the session's connections.
+    def close : Nil
+      @driver.close
+    end
+
+    private def with_retry(options : Options, payload : Payload, &)
+      policy = options.retry || Retry.new(0)
+      attempt = 0
+      loop do
+        begin
+          return yield
+        rescue ex : RequestError
+          raise ex if attempt >= policy.count || !payload.rewind
+          attempt += 1
+          sleep policy.wait_before(attempt)
+        end
+      end
+    end
+
+    private def fetch(method : String, url : String, payload : Payload, options : Options) : Response
+      curl = Curl.new
+      upload = nil
+      begin
+        upload = configure(curl, method, url, payload, options, stream: false)
+        lines = [] of String
+        body = IO::Memory.new
+        curl.on_header { |bytes| lines << String.new(bytes) }
+        curl.on_body_chunk { |bytes| body.write(bytes); true }
+        curl.perform(@driver)
+        response = Response.new(curl, lines, body.rewind)
+        response.raise_for_status if options.raise_for_status
+        response
+      ensure
+        upload.try &.close
+        curl.close
+      end
+    end
+
+    private def open_stream(method : String, url : String, payload : Payload, options : Options) : Response
+      curl = Curl.new
+      upload = begin
+        configure(curl, method, url, payload, options, stream: true)
+      rescue ex
+        curl.close
+        raise ex
+      end
+      done = Channel(Code).new(1)
+      stream = BodyStream.new(curl, @driver, done, upload)
+      lines = [] of String
+      started = Channel(Response | Exception).new(1)
+      sent = false
+      curl.on_header { |bytes| lines << String.new(bytes) }
+      curl.on_body_chunk do |bytes|
+        unless sent
+          sent = true
+          started.send(Response.new(curl, lines, stream))
+        end
+        stream.push(bytes)
+      end
+      curl.on_done do |code|
+        error = curl.error_for(code)
+        unless sent
+          sent = true
+          started.send(error || Response.new(curl, lines, stream))
+        end
+        stream.finish(error)
+      end
+      curl.prepare_transfer
+      begin
+        @driver.start(curl, done)
+      rescue ex
+        upload.try &.close
+        curl.close
+        raise ex
+      end
+      result = started.receive
+      begin
+        raise result if result.is_a?(Exception)
+        result.raise_for_status if options.raise_for_status
+      rescue ex
+        stream.close
+        raise ex
+      end
+      result
+    end
+
+    # Configures *curl* for a request; returns the upload stream of an `IO` body.
+    private def configure(curl : Curl, method : String, url : String, payload : Payload, options : Options, stream : Bool) : UploadStream?
+      target = resolve_url(url, options)
+      curl.setopt(Opt::URL, target)
+      upload = configure_body(curl, method, payload)
+      begin
+        curl.setopt(Opt::HTTPHEADER, header_lines(payload, options))
+        curl.setopt(Opt::COOKIEFILE, "")
+        @cookies.header(options.cookies).try { |value| curl.setopt(Opt::COOKIE, value) }
+        configure_transport(curl, target, options, stream)
+        configure_fingerprint(curl, options)
+        options.curl_options.try &.each { |option, value| curl.setopt(option, value) }
+      rescue ex
+        upload.try &.close
+        raise ex
+      end
+      upload
+    end
+
+    private def resolve_url(url : String, options : Options) : String
+      if base = options.base_url
+        url = URI.parse(base).resolve(url).to_s
+      end
+      params = options.params
+      return url if params.nil? || params.empty?
+      address, hash, fragment = url.partition('#')
+      separator = address.includes?('?') ? '&' : '?'
+      "#{address}#{separator}#{params}#{hash}#{fragment}"
+    end
+
+    private def configure_body(curl : Curl, method : String, payload : Payload) : UploadStream?
+      data = payload.data
+      case method
+      when "POST" then curl.setopt(Opt::POST, true)
+      when "HEAD" then curl.setopt(Opt::NOBODY, true)
+      when "GET"  then curl.setopt(Opt::CUSTOMREQUEST, "GET") if data || payload.multipart
+      else             curl.setopt(Opt::CUSTOMREQUEST, method)
+      end
+      if multipart = payload.multipart
+        curl.mime = multipart.build(curl)
+      elsif data.is_a?(IO::Memory)
+        curl.setopt(Opt::COPYPOSTFIELDS, data.to_slice[data.pos..])
+      elsif data.is_a?(IO)
+        curl.setopt(Opt::UPLOAD, true)
+        curl.setopt(Opt::CUSTOMREQUEST, method)
+        data.as?(File).try { |file| curl.setopt(Opt::INFILESIZE_LARGE, file.size - file.pos) }
+        upload = UploadStream.new(data, curl, @driver)
+        curl.on_read { |buffer| upload.fill(buffer) }
+        return upload
+      elsif data
+        curl.setopt(Opt::COPYPOSTFIELDS, data)
+      elsif method.in?("POST", "PUT", "PATCH")
+        curl.setopt(Opt::COPYPOSTFIELDS, "")
+      end
+      nil
+    end
+
+    private def header_lines(payload : Payload, options : Options) : Array(String)
+      headers = HTTP::Headers.new
+      if (fingerprint = options.impersonate).is_a?(Fingerprint) && options.default_headers
+        fingerprint.headers.each { |name, value| headers[name] = value unless value.empty? }
+      end
+      options.headers.try &.each { |name, values| headers[name] = values }
+      if (type = payload.content_type) && !headers.has_key?("Content-Type")
+        headers["Content-Type"] = type
+      end
+      lines = [] of String
+      headers.each do |name, values|
+        values.each { |value| lines << (value.empty? ? "#{name};" : "#{name}: #{value}") }
+      end
+      lines << "Expect:"
+    end
+
+    private def configure_transport(curl : Curl, url : String, options : Options, stream : Bool) : Nil
+      options.auth.try do |(user, password)|
+        curl.setopt(Opt::USERNAME, user)
+        curl.setopt(Opt::PASSWORD, password)
+      end
+      if timeout = options.timeout
+        if stream
+          curl.setopt(Opt::CONNECTTIMEOUT_MS, timeout.total_milliseconds.to_i64)
+          curl.setopt(Opt::LOW_SPEED_LIMIT, 1)
+          curl.setopt(Opt::LOW_SPEED_TIME, timeout.total_seconds.ceil.to_i64)
+        else
+          curl.setopt(Opt::TIMEOUT_MS, timeout.total_milliseconds.to_i64)
+        end
+      end
+      options.connect_timeout.try { |timeout| curl.setopt(Opt::CONNECTTIMEOUT_MS, timeout.total_milliseconds.to_i64) }
+      curl.setopt(Opt::FOLLOWLOCATION, options.follow_redirects || false)
+      options.max_redirects.try { |count| curl.setopt(Opt::MAXREDIRS, count) }
+      if proxy = options.proxy
+        curl.setopt(Opt::PROXY, proxy)
+        curl.setopt(Opt::PROXY_CREDENTIAL_NO_REUSE, true)
+        tunnel = url.starts_with?("https:") || url.starts_with?("wss:")
+        curl.setopt(Opt::HTTPPROXYTUNNEL, true) if tunnel && !proxy.starts_with?("socks")
+      end
+      options.proxy_auth.try do |(user, password)|
+        curl.setopt(Opt::PROXYUSERNAME, user)
+        curl.setopt(Opt::PROXYPASSWORD, password)
+      end
+      case verify = options.verify
+      when false
+        curl.setopt(Opt::SSL_VERIFYPEER, false)
+        curl.setopt(Opt::SSL_VERIFYHOST, false)
+      when String
+        curl.setopt(Opt::CAINFO, verify)
+        curl.setopt(Opt::PROXY_CAINFO, verify)
+      end
+      curl.setopt(Opt::ACCEPT_ENCODING, "gzip, deflate, br, zstd")
+    end
+
+    private def configure_fingerprint(curl : Curl, options : Options) : Nil
+      case target = options.impersonate
+      when String      then curl.impersonate(target, options.default_headers != false)
+      when Fingerprint then target.apply(curl)
+      end
+      extra = options.extra_fp
+      options.ja3.try { |ja3| Fingerprints.apply_ja3(curl, ja3, extra.try(&.tls_permute_extensions) || false) }
+      extra.try &.apply(curl)
+      options.akamai.try { |akamai| Fingerprints.apply_akamai(curl, akamai) }
+      options.perk.try { |perk| Fingerprints.apply_perk(curl, perk) }
+      options.http_version.try { |version| curl.setopt(Opt::HTTP_VERSION, version.value) }
+    end
+
+    # Request body and its default content type.
+    private struct Payload
+      getter data : String | Bytes | IO | Nil
+      getter content_type : String?
+      getter multipart : Multipart?
+
+      def initialize(body, form, json, multipart : Multipart?)
+        if !json.nil?
+          @data = json.to_json
+          @content_type = "application/json"
+        elsif form
+          @data = form.is_a?(URI::Params) ? form.to_s : URI::Params.encode(form)
+          @content_type = "application/x-www-form-urlencoded"
+        else
+          @data = body
+          @multipart = multipart
+          @content_type = "application/octet-stream" if body
+        end
+      end
+
+      # Prepares the body for another attempt; returns `false` if it cannot be sent again.
+      def rewind : Bool
+        data = @data
+        data.rewind if data.is_a?(IO)
+        true
+      rescue IO::Error
+        false
+      end
+    end
+  end
+end
