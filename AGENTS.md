@@ -31,7 +31,7 @@ s.websocket(url).receive(timeout: 5.seconds) # => String | Bytes | Nil (nil once
 ```
 
 - Request methods: `get post put patch delete head options trace query request websocket`; every option of the `guides/requests.md` table can be passed per session or per request.
-- Session-only: `Session.new(max_clients: n)` caps concurrent connections; `Session#upkeep` pings idle HTTP/2 connections (call periodically). Websocket-only: `websocket(url, max_message_size: bytes, autoclose: true, receive_retry: Retry | Int32 | nil)` (default 4 MiB; `autoclose: false` leaves the peer's close frame unanswered until `close`; `receive_retry` retries failed receives with `Retry` delays).
+- Session-only: `Session.new(max_clients: n)` caps concurrent connections; `Session.new(guard: ->(address : Socket::IPAddress) { Bool })` is called before every new connection (each resolved address, redirects included; with a proxy, the proxy's address) and `false` refuses it; when all addresses are refused the request raises `BlockedAddressError` (`#address`). Runs on the transfer thread: must not block. `Session#upkeep` pings idle HTTP/2 connections (call periodically). Websocket-only: `websocket(url, max_message_size: bytes, autoclose: true, receive_retry: Retry | Int32 | nil)` (default 4 MiB; `autoclose: false` leaves the peer's close frame unanswered until `close`; `receive_retry` retries failed receives with `Retry` delays).
 - `follow_redirects:` Bool or `CurlImpersonate::Follow::All | ObeyCode | FirstOnly | Safe` (`Safe` refuses redirects to private/internal IPs on new connections, raising `ConnectionError`). `debug: true` writes a `curl --verbose`-style trace to STDERR.
 - Options beyond the basics: `proxies: {"https" => url, "all://host" => url}` (lookup `scheme://host`, `all://host`, `scheme`, `all`; not together with `proxy`), `trust_env` (default true: libcurl honors `*_proxy` env vars; with `verify: true` the first existing file of `SSL_CERT_FILE`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE` is the CA bundle), `interface`, `dns` (String or Array), `doh_url`, `referer`, `max_recv_speed` (bytes/s), `cert` (path, `{cert, key}` or `{cert, key, password}`), `accept_encoding`, `default_encoding` (default "utf-8"), `quote` (default `""`: percent-encode invalid URL characters; String adds characters to encode; `false` leaves URL untouched), `discard_cookies`, `cache`.
 - `cache: CurlImpersonate::FileCache.new(path, expires: span, methods: {"GET"}, ignored_params: [...])` or `cache: 1.hour` (FileCache in `Dir.tempdir/curl_impersonate_cache`). Custom store: subclass `CurlImpersonate::Cache`, implement `get(key) : Entry?`, `set(key, entry)`, `delete(key)`, `clear`; `Cache#key(method, url, body)` gives a request's key.
@@ -62,7 +62,7 @@ s.websocket(url).receive(timeout: 5.seconds) # => String | Bytes | Nil (nil once
 
 ## Errors
 
-- Base `CurlImpersonate::Error` (`#code : Code?`). Transfer failures raise a `RequestError` subclass mapped from the libcurl code: `DNSError`, `ConnectionError`, `SSLError`, `CertificateVerifyError`, `TimeoutError`, `ProxyError`, `TooManyRedirects`, `InvalidURL`, `IncompleteRead`, `InterfaceError`, `UnrewindableBodyError`.
+- Base `CurlImpersonate::Error` (`#code : Code?`). Transfer failures raise a `RequestError` subclass mapped from the libcurl code: `DNSError`, `ConnectionError`, `BlockedAddressError` (`#address`, session `guard:` refused), `SSLError`, `CertificateVerifyError`, `TimeoutError`, `ProxyError`, `TooManyRedirects`, `InvalidURL`, `IncompleteRead`, `InterfaceError`, `UnrewindableBodyError`.
 - Message format: `Failed to perform, curl: (<code>) <detail>. See https://curl.se/libcurl/c/libcurl-errors.html for more details.`
 - `ImpersonateError`: unknown target (`Impersonating <target> is not supported`), malformed ja3/akamai/perk, `Fingerprint not found: <name>`, invalid fingerprint store or TrackMe document.
 - `Capture#fingerprint`/`#browser` raise `TimeoutError` (`No capture of <name> within <span>: n of m connections[, n of m HTTP/3 connections]`); `Capture.find_browser` raises `ArgumentError` (`Browser not found`).
@@ -73,7 +73,7 @@ s.websocket(url).receive(timeout: 5.seconds) # => String | Bytes | Nil (nil once
 
 ## Gotchas
 
-- Default `timeout` is 30 s for the whole transfer; streamed responses use it as connect timeout and maximum stall instead.
+- Default `timeout` is 30 s for the whole transfer; streamed responses use it as connect timeout and maximum stall instead. `max_time:` limits the whole request in both cases (also a streamed body read slowly).
 - `Accept-Encoding: gzip, deflate, br, zstd` is sent and bodies are decoded transparently, except when impersonating a `Fingerprint` whose headers lack Accept-Encoding.
 - Header with empty value sends an empty header (`Name;`); user headers replace impersonated defaults of the same name.
 - Each `Session` owns one background thread; each `WebSocket` owns another. Close them.

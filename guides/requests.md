@@ -14,6 +14,15 @@ end
 
 A session without a block must be closed with `Session#close`. Requests block only the calling fiber; one session serves many fibers at once. `Session.new(max_clients: 10)` caps the connections open at once; further requests wait for a free one.
 
+`guard:` is called with every address the session is about to connect to, after DNS resolution and on redirects; returning `false` refuses the connection. A request whose addresses are all refused raises `BlockedAddressError`. Through a proxy the guard sees the proxy's address. The guard runs on the transfer thread and must not block.
+
+```crystal
+internet = ->(address : Socket::IPAddress) { !address.loopback? && !address.private? && !address.link_local? }
+CurlImpersonate::Session.open(guard: internet) do |session|
+  session.get("http://127.0.0.1/") # raises CurlImpersonate::BlockedAddressError
+end
+```
+
 The module methods (`CurlImpersonate.get(url, **options)` and the others) send one request through a temporary session.
 
 ## Request methods
@@ -65,6 +74,7 @@ session.post("/upload", multipart: form)
 | `trust_env`        | `Bool`                                      | `true`     | Uses the `http_proxy`, `https_proxy`, `all_proxy` and `no_proxy` environment variables when no proxy is given, and the CA bundle of `SSL_CERT_FILE`, `CURL_CA_BUNDLE` or `REQUESTS_CA_BUNDLE` (first existing file) when `verify` is `true` |
 | `timeout`          | `Time::Span`                                | 30 seconds | Whole-transfer timeout; for streamed responses, the connect timeout and the longest stall |
 | `connect_timeout`  | `Time::Span`                                | none       | Connect timeout |
+| `max_time`         | `Time::Span`                                | none       | Limit on the whole request, including a streamed body |
 | `follow_redirects` | `Bool`, `Follow`                            | `true`     | Follows redirects; a `Follow` picks the policy, see below |
 | `max_redirects`    | `Int32`                                     | 30         | Maximum redirects to follow |
 | `verify`           | `Bool`, `String`                            | `true`     | Verifies certificates; a `String` is the path of a CA bundle |
@@ -154,6 +164,7 @@ All errors inherit `CurlImpersonate::Error`; `Error#code` is the libcurl result 
 Error
 ├── RequestError
 │   ├── ConnectionError
+│   │   ├── BlockedAddressError   (#address)
 │   │   ├── DNSError
 │   │   └── SSLError
 │   │       └── CertificateVerifyError

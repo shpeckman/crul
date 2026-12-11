@@ -75,7 +75,17 @@ module CurlImpersonate
       len : LibC::SizeT
     end
 
+    # `struct curl_sockaddr`; libcurl's storage holds a whole `sockaddr_in6`.
+    struct Sockaddr
+      family : LibC::Int
+      socktype : LibC::Int
+      protocol : LibC::Int
+      addrlen : LibC::UInt
+      addr : UInt8[28]
+    end
+
     alias DataCallback = (UInt8*, LibC::SizeT, LibC::SizeT, Void*) -> LibC::SizeT
+    alias OpenSocketCallback = (Void*, LibC::Int, Sockaddr*) -> SocketT
     alias DebugCallback = (CURL, LibC::Int, UInt8*, LibC::SizeT, Void*) -> LibC::Int
     alias SeekCallback = (Void*, OffT, LibC::Int) -> LibC::Int
     alias LockCallback = (CURL, LibC::Int, LibC::Int, Void*) -> Void

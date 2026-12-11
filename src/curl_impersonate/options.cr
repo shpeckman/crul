@@ -70,6 +70,7 @@ module CurlImpersonate
     getter proxy_auth : {String, String}?
     getter timeout : Time::Span?
     getter connect_timeout : Time::Span?
+    getter max_time : Time::Span?
     getter follow_redirects : Bool | Follow | Nil
     getter max_redirects : Int32?
     getter verify : Bool | String | Nil
@@ -123,6 +124,7 @@ module CurlImpersonate
                    @proxy_auth : {String, String}? = nil,
                    @timeout : Time::Span? = nil,
                    @connect_timeout : Time::Span? = nil,
+                   @max_time : Time::Span? = nil,
                    @follow_redirects : Bool | Follow | Nil = nil,
                    @max_redirects : Int32? = nil,
                    @verify : Bool | String | Nil = nil,

@@ -1,3 +1,5 @@
+require "socket"
+
 module CurlImpersonate
   # A libcurl easy handle: one transfer configured with `#setopt`, run with `#perform`.
   #
@@ -37,6 +39,10 @@ module CurlImpersonate
       data.as(Curl).receive_debug(type, Bytes.new(pointer, size))
     end
 
+    private OPEN_SOCKET = LibCurl::OpenSocketCallback.new do |data, _purpose, address|
+      data.as(Curl).open_socket(address)
+    end
+
     # Kind of message passed to an `#on_debug` block.
     enum DebugType
       Text
@@ -58,6 +64,8 @@ module CurlImpersonate
     @on_read : (Bytes -> Int32)?
     @on_done : (Code ->)?
     @on_start : (->)?
+    @connection_guard : (Socket::IPAddress -> Bool)?
+    @refused : Socket::IPAddress?
     @callback_error : Exception?
     @closed = false
 
@@ -181,6 +189,18 @@ module CurlImpersonate
       self
     end
 
+    # Calls the block before each new connection with the address to connect to; returning
+    # `false` refuses the connection. Used by `Session`, whose connection pool holds only
+    # connections its guard allowed; `#perform` shares a process-wide pool, where a handle may
+    # reuse a connection the guard never saw.
+    protected def guard_connections(&block : Socket::IPAddress -> Bool) : self
+      check_open
+      @connection_guard = block
+      LibCurl.easy_setopt(@handle, Opt::OPENSOCKETFUNCTION, OPEN_SOCKET)
+      LibCurl.easy_setopt(@handle, Opt::OPENSOCKETDATA, self.as(Void*))
+      self
+    end
+
     # Calls the block with each chunk of the response body.
     def on_body(&block : Bytes ->) : self
       @on_body = ->(bytes : Bytes) { block.call(bytes); true }
@@ -220,6 +240,7 @@ module CurlImpersonate
       @on_body = @on_header = @on_read = nil
       @on_debug = nil
       @on_done = @on_start = nil
+      @connection_guard = nil
       install_callbacks
       self
     end
@@ -233,6 +254,7 @@ module CurlImpersonate
       @on_body = @on_header = @on_read = nil
       @on_debug = nil
       @on_done = @on_start = nil
+      @connection_guard = nil
     end
 
     def closed? : Bool
@@ -271,15 +293,13 @@ module CurlImpersonate
     # Clears per-transfer state before the handle goes to the driver.
     protected def prepare_transfer : Nil
       @callback_error = nil
+      @refused = nil
       @error_buffer[0] = 0_u8
     end
 
     # Raises the error of a completed transfer, if any.
     protected def finish_transfer(code : Code) : Nil
-      if error = @callback_error
-        raise error
-      end
-      raise Error.from(code, error_message) unless code.ok?
+      error_for(code).try { |error| raise error }
     end
 
     protected def error_message : String
@@ -287,7 +307,12 @@ module CurlImpersonate
     end
 
     protected def error_for(code : Code) : Exception?
-      @callback_error || (Error.from(code, error_message) unless code.ok?)
+      return @callback_error if @callback_error
+      return if code.ok?
+      if (address = @refused) && code.couldnt_connect?
+        return BlockedAddressError.new("Refused to connect to #{address.address}: blocked by the connection guard", code, address: address)
+      end
+      Error.from(code, error_message)
     end
 
     # The block returns false to pause the transfer until `#unpause`.
@@ -356,6 +381,21 @@ module CurlImpersonate
     rescue ex
       @callback_error ||= ex
       0
+    end
+
+    protected def open_socket(address : LibCurl::Sockaddr*) : LibCurl::SocketT
+      family = address.value.family
+      if (guard = @connection_guard) && (family == LibC::AF_INET || family == LibC::AF_INET6)
+        ip = Socket::IPAddress.from(address.value.addr.to_unsafe.as(LibC::Sockaddr*), address.value.addrlen)
+        unless guard.call(ip)
+          @refused = ip
+          return LibCurl::SocketT.new(LibCurl::SOCKET_BAD)
+        end
+      end
+      LibC.socket(address.value.family, address.value.socktype | LibC::SOCK_CLOEXEC, address.value.protocol)
+    rescue ex
+      @callback_error ||= ex
+      LibCurl::SocketT.new(LibCurl::SOCKET_BAD)
     end
 
     protected def send_body(buffer : Bytes) : LibC::SizeT

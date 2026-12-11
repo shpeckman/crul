@@ -1,3 +1,5 @@
+require "socket"
+
 module CurlImpersonate
   # Base class of every error this shard raises.
   #
@@ -83,6 +85,16 @@ module CurlImpersonate
 
   # Raised when no connection to the server can be made or kept.
   class ConnectionError < RequestError
+  end
+
+  # Raised when the *guard* of a `Session` refused every address of the server.
+  class BlockedAddressError < ConnectionError
+    # The last address the guard refused, when known.
+    getter address : Socket::IPAddress?
+
+    def initialize(message : String? = nil, code : Code? = nil, cause : Exception? = nil, @address : Socket::IPAddress? = nil)
+      super(message, code, cause)
+    end
   end
 
   # Raised when the host name cannot be resolved.

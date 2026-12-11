@@ -233,6 +233,28 @@ describe "CurlImpersonate::Session options" do
     proxied.try &.close
   end
 
+  it "refuses connections its guard rejects, also after redirects" do
+    guarded = CurlImpersonate::Session.new(base_url: TestServer.address, guard: ->(address : Socket::IPAddress) { address.loopback? })
+    guarded.get("/echo").status_code.should eq 200
+    blocking = CurlImpersonate::Session.new(base_url: TestServer.address, guard: ->(address : Socket::IPAddress) { false })
+    error = expect_raises(CurlImpersonate::BlockedAddressError, "Refused to connect to 127.0.0.1") { blocking.get("/echo") }
+    error.address.try(&.address).should eq "127.0.0.1"
+    error.code.should eq CurlImpersonate::Code::COULDNT_CONNECT
+    seen = [] of String
+    first = CurlImpersonate::Session.new(base_url: TestServer.address, guard: ->(address : Socket::IPAddress) { seen << address.address; seen.size == 1 })
+    expect_raises(CurlImpersonate::BlockedAddressError) { first.get("/redirect-away") }
+    seen.size.should be > 1
+  ensure
+    guarded.try &.close
+    blocking.try &.close
+    first.try &.close
+  end
+
+  it "limits the whole request with max_time, also when streaming" do
+    expect_raises(CurlImpersonate::TimeoutError) { session.get("/slow", max_time: 0.3.seconds) { } }
+    expect_raises(CurlImpersonate::TimeoutError) { session.get("/slow", max_time: 0.3.seconds) }
+  end
+
   it "limits concurrent connections" do
     limited = CurlImpersonate::Session.new(base_url: TestServer.address, max_clients: 1)
     results = Channel(Int32).new

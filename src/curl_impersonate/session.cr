@@ -25,12 +25,20 @@ module CurlImpersonate
 
     @options : Options
     @driver : Driver
+    @guard : (Socket::IPAddress -> Bool)?
 
     # Creates a session whose *options* apply to every request; see `#request`.
     #
     # *max_clients* limits the connections the session opens at once; further requests wait
     # for a free connection.
-    def initialize(*, max_clients : Int32? = nil, **options)
+    #
+    # *guard* is called with each address the session is about to connect to, including those
+    # of redirects and those of every address a host name resolves to; returning `false`
+    # refuses the connection, and a request whose addresses are all refused raises
+    # `BlockedAddressError`. With a proxy it sees the proxy's address. The session's requests
+    # share their connections, so the guard applies to the whole session. It runs on the
+    # transfer thread and must not block.
+    def initialize(*, max_clients : Int32? = nil, @guard : (Socket::IPAddress -> Bool)? = nil, **options)
       raise ArgumentError.new("max_clients must be > 0") if max_clients && max_clients < 1
       @options, manual = Options::DEFAULTS.merge(Options.new(**options)).split_cookies
       @driver = Driver.new(share: true, max_connections: max_clients)
@@ -264,6 +272,7 @@ module CurlImpersonate
       begin
         curl.setopt(Opt::HTTPHEADER, header_lines(payload, options))
         curl.setopt(Opt::COOKIEFILE, "")
+        @guard.try { |guard| curl.guard_connections(&guard) }
         @cookies.header(options.cookies).try { |value| curl.setopt(Opt::COOKIE, value) }
         configure_transport(curl, options, stream)
         configure_proxy(curl, url, options)
@@ -349,6 +358,7 @@ module CurlImpersonate
           curl.setopt(Opt::TIMEOUT_MS, timeout.total_milliseconds.to_i64)
         end
       end
+      options.max_time.try { |limit| curl.setopt(Opt::TIMEOUT_MS, limit.total_milliseconds.to_i64) }
       options.connect_timeout.try { |timeout| curl.setopt(Opt::CONNECTTIMEOUT_MS, timeout.total_milliseconds.to_i64) }
       follow = options.follow_redirects
       curl.setopt(Opt::FOLLOWLOCATION, follow.is_a?(Follow) ? follow.value : follow == true)
