@@ -86,6 +86,7 @@ module CurlImpersonate
 
     alias DataCallback = (UInt8*, LibC::SizeT, LibC::SizeT, Void*) -> LibC::SizeT
     alias OpenSocketCallback = (Void*, LibC::Int, Sockaddr*) -> SocketT
+    alias PrereqCallback = (Void*, LibC::Char*, LibC::Char*, LibC::Int, LibC::Int) -> LibC::Int
     alias DebugCallback = (CURL, LibC::Int, UInt8*, LibC::SizeT, Void*) -> LibC::Int
     alias SeekCallback = (Void*, OffT, LibC::Int) -> LibC::Int
     alias LockCallback = (CURL, LibC::Int, LibC::Int, Void*) -> Void
