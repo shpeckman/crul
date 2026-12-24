@@ -1,4 +1,4 @@
-// quic-capture records the HTTP/3 fingerprint of QUIC clients for curl_impersonate.
+// quic-capture records the HTTP/3 fingerprint of QUIC clients for crul.
 //
 // It serves HTTP/3 on a UDP address and prints "ready" once listening, then one JSON line
 // per connection: the QUIC ClientHello (decrypted from the client's Initial packets), the

@@ -1,5 +1,5 @@
-name: curl_impersonate
-version: 0.2.1
+name: crul
+version: 0.3.0
 
 description: |
   HTTP client that impersonates browser TLS, HTTP/2 and HTTP/3 fingerprints,
@@ -13,7 +13,7 @@ crystal: ">= 1.23.0"
 license: MIT
 
 targets:
-  curl_impersonate:
+  crul:
     main: src/cli.cr
 
 scripts:

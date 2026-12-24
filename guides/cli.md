@@ -1,12 +1,12 @@
 # Command line
 
-`shards build` builds `bin/curl_impersonate`:
+`shards build` builds `bin/crul`:
 
 ```
-curl_impersonate METHOD URL [ITEM...] [options]  Send a request
-curl_impersonate run FILE [options]              Send the requests of an .http file
-curl_impersonate fingerprint COMMAND [options]   Capture and manage stored fingerprints
-curl_impersonate doctor                          Print versions and paths
+crul METHOD URL [ITEM...] [options]  Send a request
+crul run FILE [options]              Send the requests of an .http file
+crul fingerprint COMMAND [options]   Capture and manage stored fingerprints
+crul doctor                          Print versions and paths
 ```
 
 Every command takes `--help`. Request commands exit with 1 when a request fails or the response is 4xx or 5xx, and with 2 on usage errors; errors are printed as `Error: <message>` on stderr.
@@ -16,10 +16,10 @@ Every command takes `--help`. Request commands exit with 1 when a request fails 
 Requests are written in the style of HTTPie:
 
 ```
-curl_impersonate get example.com/api q==1 X-Token:abc
-curl_impersonate post :8080/users name=bob age:=30 +session=xyz
-curl_impersonate post example.com/upload --form title=report file@report.pdf
-curl_impersonate get example.com/big.iso -o big.iso
+crul get example.com/api q==1 X-Token:abc
+crul post :8080/users name=bob age:=30 +session=xyz
+crul post example.com/upload --form title=report file@report.pdf
+crul get example.com/big.iso -o big.iso
 ```
 
 | Item          | Meaning |
@@ -49,7 +49,7 @@ JSON responses are pretty-printed; image bodies are not printed, only their type
 
 ## .http files
 
-`curl_impersonate run FILE` sends the requests of an `.http` file, blocks separated by `###`, in one session (`--no-session` for one each), with the same options as requests:
+`crul run FILE` sends the requests of an `.http` file, blocks separated by `###`, in one session (`--no-session` for one each), with the same options as requests:
 
 ```http
 ### Log in
@@ -72,17 +72,17 @@ GET https://example.com/account
 
 ## Doctor
 
-`curl_impersonate doctor` prints the Crystal, libcurl and shard versions, the platform and the fingerprint store location and count.
+`crul doctor` prints the Crystal, libcurl and shard versions, the platform and the fingerprint store location and count.
 
 ## Fingerprints
 
 ```
-curl_impersonate fingerprint capture BROWSER [-n NAME] [--headed] [--http3]
-curl_impersonate fingerprint serve NAME [-b ADDRESS] [-p PORT] [-H HOST]
-curl_impersonate fingerprint import NAME FILE...
-curl_impersonate fingerprint tls-client PROFILE...
-curl_impersonate fingerprint wreq PLATFORM PROFILE...
-curl_impersonate fingerprint list | show NAME | rm NAME... | verify NAME... [--http3]
+crul fingerprint capture BROWSER [-n NAME] [--headed] [--http3]
+crul fingerprint serve NAME [-b ADDRESS] [-p PORT] [-H HOST]
+crul fingerprint import NAME FILE...
+crul fingerprint tls-client PROFILE...
+crul fingerprint wreq PLATFORM PROFILE...
+crul fingerprint list | show NAME | rm NAME... | verify NAME... [--http3]
 ```
 
 - `capture` runs a local browser headless (or `--headed`) against a [capture](impersonation.md#capturing-fingerprints) and stores its fingerprint.

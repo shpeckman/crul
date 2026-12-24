@@ -1,4 +1,4 @@
-//! Replays wreq-util emulation profiles against a curl_impersonate capture
+//! Replays wreq-util emulation profiles against a crul capture
 //! server, so the capture records their fingerprints.
 //!
 //!     wreq-capture list

@@ -1,15 +1,15 @@
 # libcurl easy handles
 
-`CurlImpersonate::Curl` exposes libcurl directly. Every option, info and result code of libcurl-impersonate is available through the `Opt`, `Info` and `Code` enums.
+`Crul::Curl` exposes libcurl directly. Every option, info and result code of libcurl-impersonate is available through the `Opt`, `Info` and `Code` enums.
 
 ```crystal
-curl = CurlImpersonate::Curl.new
+curl = Crul::Curl.new
 curl.impersonate("chrome")
-curl.setopt(CurlImpersonate::Opt::URL, "https://example.com")
+curl.setopt(Crul::Opt::URL, "https://example.com")
 curl.on_header { |line| STDOUT.write(line) }
 curl.on_body { |bytes| STDOUT.write(bytes) }
 curl.perform
-curl.getinfo(CurlImpersonate::Info::RESPONSE_CODE) # => 200
+curl.getinfo(Crul::Info::RESPONSE_CODE) # => 200
 curl.reset
 curl.close
 ```
@@ -19,5 +19,5 @@ curl.close
 Sessions take raw options as well, set after all others:
 
 ```crystal
-session = CurlImpersonate::Session.new(curl_options: {CurlImpersonate::Opt::VERBOSE => true})
+session = Crul::Session.new(curl_options: {Crul::Opt::VERBOSE => true})
 ```

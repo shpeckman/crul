@@ -1,14 +1,14 @@
 require "./spec_helper"
-require "../src/curl_impersonate/cli"
+require "../src/crul/cli"
 
 private def run_cli(*arguments : String) : {Int32, String, String}
   output, error = IO::Memory.new, IO::Memory.new
-  status = CurlImpersonate::CLI.run(arguments.to_a, output, error)
+  status = Crul::CLI.run(arguments.to_a, output, error)
   {status, output.to_s, error.to_s}
 end
 
 private def with_directory(&)
-  directory = File.tempname("curl_impersonate-cli")
+  directory = File.tempname("crul-cli")
   Dir.mkdir_p(directory)
   begin
     yield directory
@@ -17,13 +17,13 @@ private def with_directory(&)
   end
 end
 
-describe "CurlImpersonate::CLI requests" do
+describe "Crul::CLI requests" do
   it "expands URLs without a scheme" do
-    CurlImpersonate::CLI.expand_url(":8080/x").should eq "http://localhost:8080/x"
-    CurlImpersonate::CLI.expand_url("example.com/a").should eq "https://example.com/a"
-    CurlImpersonate::CLI.expand_url("example.com:443").should eq "https://example.com:443"
-    CurlImpersonate::CLI.expand_url("127.0.0.1:3000/a").should eq "http://127.0.0.1:3000/a"
-    CurlImpersonate::CLI.expand_url("http://example.com").should eq "http://example.com"
+    Crul::CLI.expand_url(":8080/x").should eq "http://localhost:8080/x"
+    Crul::CLI.expand_url("example.com/a").should eq "https://example.com/a"
+    Crul::CLI.expand_url("example.com:443").should eq "https://example.com:443"
+    Crul::CLI.expand_url("127.0.0.1:3000/a").should eq "http://127.0.0.1:3000/a"
+    Crul::CLI.expand_url("http://example.com").should eq "http://example.com"
   end
 
   it "sends headers, query, cookies and JSON fields" do
@@ -100,7 +100,7 @@ describe "CurlImpersonate::CLI requests" do
   end
 end
 
-describe "CurlImpersonate::CLI run" do
+describe "Crul::CLI run" do
   it "sends the requests of an .http file in one session" do
     with_directory do |directory|
       File.write(File.join(directory, "body.json"), %({"from":"file"}))
@@ -128,7 +128,7 @@ describe "CurlImpersonate::CLI run" do
   end
 
   it "parses request lines without a method" do
-    calls = CurlImpersonate::CLI::HttpFile.parse("// comment\n127.0.0.1:3000/a\nX-A: 1\n\nbody\n", ".")
+    calls = Crul::CLI::HttpFile.parse("// comment\n127.0.0.1:3000/a\nX-A: 1\n\nbody\n", ".")
     calls.size.should eq 1
     calls[0].method.should eq "GET"
     calls[0].url.should eq "http://127.0.0.1:3000/a"
@@ -145,11 +145,11 @@ describe "CurlImpersonate::CLI run" do
   end
 end
 
-describe "CurlImpersonate::CLI doctor" do
+describe "Crul::CLI doctor" do
   it "prints versions and paths" do
     status, output, _ = run_cli("doctor")
     status.should eq 0
-    output.should contain "curl_impersonate: #{CurlImpersonate::VERSION}"
-    output.should contain "fingerprint_path: #{CurlImpersonate::Fingerprint.store_path}"
+    output.should contain "crul: #{Crul::VERSION}"
+    output.should contain "fingerprint_path: #{Crul::Fingerprint.store_path}"
   end
 end

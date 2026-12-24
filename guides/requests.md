@@ -5,7 +5,7 @@
 A `Session` keeps cookies, connections and TLS sessions between requests. Options given to `Session.new` apply to every request; the same options given to a request override them for that request, except `headers`, `params`, `cookies`, `proxies` and `curl_options`, which are merged.
 
 ```crystal
-CurlImpersonate::Session.open(impersonate: "safari", base_url: "https://example.com") do |session|
+Crul::Session.open(impersonate: "safari", base_url: "https://example.com") do |session|
   session.post("/login", form: {"user" => "me", "password" => "secret"})
   puts session.cookies.to_h
   puts session.get("/account", params: {"tab" => "orders"}).body
@@ -38,8 +38,8 @@ internet = ->(address : Socket::IPAddress) do
   end
 end
 
-CurlImpersonate::Session.open(guard: internet) do |session|
-  session.get("http://127.0.0.1/") # raises CurlImpersonate::BlockedAddressError
+Crul::Session.open(guard: internet) do |session|
+  session.get("http://127.0.0.1/") # raises Crul::BlockedAddressError
 end
 ```
 
@@ -49,7 +49,7 @@ A session with a guard:
 - ignores the `cache` option, since a stored response may come from an address the guard refuses;
 - does not show the guard its connection to the `doh_url` resolver, so take that URL from trusted configuration only.
 
-The module methods (`CurlImpersonate.get(url, **options)` and the others) send one request through a temporary session.
+The module methods (`Crul.get(url, **options)` and the others) send one request through a temporary session.
 
 ## Request methods
 
@@ -68,12 +68,12 @@ Each request takes at most one body:
 | `body`      | `String`, `Bytes` or `IO` (streamed) | `application/octet-stream`          |
 | `form`      | `Hash(String, String)`, `URI::Params`| `application/x-www-form-urlencoded` |
 | `json`      | any value with `#to_json`            | `application/json`                  |
-| `multipart` | `CurlImpersonate::Multipart`         | `multipart/form-data`               |
+| `multipart` | `Crul::Multipart`                    | `multipart/form-data`               |
 
 When several are given, `json` wins over `form`, `form` over `body` and `body` over `multipart`.
 
 ```crystal
-form = CurlImpersonate::Multipart.new
+form = Crul::Multipart.new
   .add("title", "report")
   .add_file("file", "report.pdf", content_type: "application/pdf")
 session.post("/upload", multipart: form)
@@ -122,14 +122,14 @@ session.post("/upload", multipart: form)
 | `curl_options`     | `Hash(Opt, Bool \| Int \| String \| ...)`   | none       | Raw libcurl options, set last; see [libcurl easy handles](libcurl.md) |
 
 ```crystal
-retry = CurlImpersonate::Retry.new(3, delay: 500.milliseconds, jitter: 100.milliseconds, backoff: :exponential)
-session = CurlImpersonate::Session.new(impersonate: "chrome", retry: retry, raise_for_status: true)
+retry = Crul::Retry.new(3, delay: 500.milliseconds, jitter: 100.milliseconds, backoff: :exponential)
+session = Crul::Session.new(impersonate: "chrome", retry: retry, raise_for_status: true)
 session.get("https://example.com", proxies: {"https" => "socks5h://127.0.0.1:9050", "all://intranet" => "http://gw:3128"})
 ```
 
 A retried request with a streamed `IO` body must be rewindable; otherwise it raises `UnrewindableBodyError`.
 
-`follow_redirects` takes a `CurlImpersonate::Follow`:
+`follow_redirects` takes a `Crul::Follow`:
 
 | `Follow`    | Behavior |
 |-------------|----------|
@@ -139,7 +139,7 @@ A retried request with a streamed `IO` body must be rewindable; otherwise it rai
 | `Safe`      | Refuses redirects to private or internal IP addresses and raises `ConnectionError`; checked when a redirect opens a new connection |
 
 ```crystal
-session.get(url, follow_redirects: CurlImpersonate::Follow::Safe)
+session.get(url, follow_redirects: Crul::Follow::Safe)
 ```
 
 `Session#upkeep` keeps idle connections of a session open, sending an HTTP/2 PING on each connection not kept alive in the last minute; call it periodically when a session waits long between requests.
@@ -159,7 +159,7 @@ response.json           # JSON::Any
 response.json(MyType)   # any JSON::Serializable type
 response.cookies        # cookies set by this response
 response.url            # final URL after redirects
-response.http_version   # => CurlImpersonate::HttpVersion::V2
+response.http_version   # => Crul::HttpVersion::V2
 response.history        # one Response per redirect, with status, headers and URL
 response.encoding       # charset used by #body; assignable
 response.elapsed
@@ -184,7 +184,7 @@ The response is closed when the block returns, so read `body_io` inside it. Stre
 
 ## Errors
 
-All errors inherit `CurlImpersonate::Error`; `Error#code` is the libcurl result code. Failed transfers raise the `RequestError` subclass that matches the libcurl code, with the message `Failed to perform, curl: (<code>) <detail>. ...`.
+All errors inherit `Crul::Error`; `Error#code` is the libcurl result code. Failed transfers raise the `RequestError` subclass that matches the libcurl code, with the message `Failed to perform, curl: (<code>) <detail>. ...`.
 
 ```
 Error

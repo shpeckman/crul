@@ -40,7 +40,7 @@ A message larger than `max_message_size` (4 MiB by default) closes the connectio
 By default a close frame from the peer is answered at once. With `autoclose: false` it is not; the connection stays half-closed until `#close` sends the reply:
 
 ```crystal
-ws = session.websocket(url, autoclose: false, receive_retry: CurlImpersonate::Retry.new(3, delay: 300.milliseconds, backoff: :exponential))
+ws = session.websocket(url, autoclose: false, receive_retry: Crul::Retry.new(3, delay: 300.milliseconds, backoff: :exponential))
 ```
 
 `receive_retry` (a `Retry` or a retry count) receives again after a failed receive instead of closing the connection, waiting as the `retry:` option does.

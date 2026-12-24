@@ -1,5 +1,5 @@
 // Command tls-client-capture replays bogdanfinn/tls-client profiles against a
-// curl_impersonate capture server, so the capture records their fingerprints.
+// crul capture server, so the capture records their fingerprints.
 //
 //	tls-client-capture list
 //	tls-client-capture BASE_URL PROFILE...
