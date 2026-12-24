@@ -10,7 +10,7 @@ dependencies:
     github: shpeckman/crul
 ```
 
-- `shards install` runs `scripts/install.sh` (postinstall): downloads `libcurl-impersonate-v<version>.<arch>-linux-<gnu|musl>.tar.gz` from github.com/lexiforest/curl-impersonate releases into `lib/crul/ext/`. Needs `curl` or `wget`, and `tar`. Skips when `ext/VERSION` matches.
+- `shards install` runs `scripts/install.sh` (postinstall): downloads `libcurl-impersonate-v<version>.<arch>-linux-<gnu|musl>.tar.gz` from github.com/lexiforest/curl-impersonate releases into `lib/crul/ext/`. Needs `curl` or `wget`, `sha256sum` or `shasum`, and `tar`. Fails when the archive does not match the SHA-256 pinned in the script; a new `VERSION` needs new checksums. Skips when `ext/VERSION` matches.
 - Linux only: x86_64, i386, aarch64, arm (gnueabihf), riscv64, loongarch64. Other OSes fail in postinstall.
 - Re-run manually: `sh lib/crul/scripts/install.sh`.
 - `require "crul"`.

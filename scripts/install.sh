@@ -1,8 +1,9 @@
 #!/bin/sh
-# Downloads the prebuilt libcurl-impersonate release into ext/.
+# Downloads the prebuilt libcurl-impersonate release into ext/ and checks its SHA-256.
 # Runs as the shard's postinstall step; safe to run again.
 set -eu
 
+# A new version needs new checksums in the table below.
 VERSION="2.3.3"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DEST="$ROOT/ext"
@@ -38,7 +39,15 @@ else
 fi
 
 case "$arch-$libc" in
-  x86_64-gnu | x86_64-musl | i386-gnu | aarch64-gnu | aarch64-musl | arm-gnueabihf | riscv64-gnu | riscv64-musl | loongarch64-gnu) ;;
+  x86_64-gnu) sha256="5148bed592cd55ac6850634054d3a13233d4697cd36bb3147d026885fbfa4552" ;;
+  x86_64-musl) sha256="e18a6f634c5588ab75e4bfe9a971beae08b494283c62800d6b077a1f7c500b08" ;;
+  i386-gnu) sha256="1e68857921da9ae021dc97265175871c4c5ac639a1dca6ff59a6ab59c228f777" ;;
+  aarch64-gnu) sha256="c6b7a6c81f2c9968a84fff28bd8856d630a12b278884748d914627f03b78c8ef" ;;
+  aarch64-musl) sha256="9ffc8d94f9eef1c483002b9b4d9a83dea0868a3525cb32d59694858ddab33337" ;;
+  arm-gnueabihf) sha256="a6824ea66ea80ec4da3a551c85d65a63f4ab7a6370e8c72b1272fea07ed6222e" ;;
+  riscv64-gnu) sha256="e0bba9dc754f027e88586a66b55abc3fb508d73d584b5936a3aa487bc741838e" ;;
+  riscv64-musl) sha256="33fdbc1e0cab5405a4a37ad909ef6f2a59d5d93f3060c1dc96d96f8434d3900a" ;;
+  loongarch64-gnu) sha256="e3ac123e8c13b8af4879b5d8a1638724b2c79a00d1ca42d44a1407b5cc11bd22" ;;
   *) fail "no prebuilt libcurl-impersonate for $arch-linux-$libc" ;;
 esac
 
@@ -55,6 +64,16 @@ elif command -v wget > /dev/null 2>&1; then
 else
   fail "curl or wget is required to download $url"
 fi
+
+if command -v sha256sum > /dev/null 2>&1; then
+  actual="$(sha256sum < "$tmp/$archive")"
+elif command -v shasum > /dev/null 2>&1; then
+  actual="$(shasum -a 256 < "$tmp/$archive")"
+else
+  fail "sha256sum or shasum is required to verify $archive"
+fi
+actual="${actual%% *}"
+[ "$actual" = "$sha256" ] || fail "checksum mismatch for $archive: expected $sha256, got $actual"
 
 rm -rf "$DEST"
 mkdir -p "$DEST"
