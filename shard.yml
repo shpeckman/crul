@@ -1,5 +1,5 @@
 name: crul
-version: 0.4.0
+version: 0.5.0
 
 description: |
   HTTP client that impersonates browser TLS, HTTP/2 and HTTP/3 fingerprints,
