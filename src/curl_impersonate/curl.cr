@@ -43,6 +43,10 @@ module CurlImpersonate
       data.as(Curl).open_socket(address)
     end
 
+    private PREREQ = LibCurl::PrereqCallback.new do |data, primary_ip, _local_ip, primary_port, _local_port|
+      data.as(Curl).connection_ready(primary_ip, primary_port) ? 0 : 1
+    end
+
     # Kind of message passed to an `#on_debug` block.
     enum DebugType
       Text
@@ -65,7 +69,9 @@ module CurlImpersonate
     @on_done : (Code ->)?
     @on_start : (->)?
     @connection_guard : (Socket::IPAddress -> Bool)?
+    # Guard decisions of the current hop; `#connection_ready` ends a hop.
     @refused : Socket::IPAddress?
+    @allowed = false
     @callback_error : Exception?
     @closed = false
 
@@ -189,15 +195,16 @@ module CurlImpersonate
       self
     end
 
-    # Calls the block before each new connection with the address to connect to; returning
-    # `false` refuses the connection. Used by `Session`, whose connection pool holds only
-    # connections its guard allowed; `#perform` shares a process-wide pool, where a handle may
-    # reuse a connection the guard never saw.
+    # Calls the block with the address of each connection a request is about to open or reuse;
+    # returning `false` refuses the connection. Reused ones are included because libcurl's own
+    # connections to a DNS-over-HTTPS server join the pool without passing the block.
     protected def guard_connections(&block : Socket::IPAddress -> Bool) : self
       check_open
       @connection_guard = block
       LibCurl.easy_setopt(@handle, Opt::OPENSOCKETFUNCTION, OPEN_SOCKET)
       LibCurl.easy_setopt(@handle, Opt::OPENSOCKETDATA, self.as(Void*))
+      LibCurl.easy_setopt(@handle, Opt::PREREQFUNCTION, PREREQ)
+      LibCurl.easy_setopt(@handle, Opt::PREREQDATA, self.as(Void*))
       self
     end
 
@@ -241,6 +248,7 @@ module CurlImpersonate
       @on_debug = nil
       @on_done = @on_start = nil
       @connection_guard = nil
+      clear_transfer_state
       install_callbacks
       self
     end
@@ -292,8 +300,7 @@ module CurlImpersonate
 
     # Clears per-transfer state before the handle goes to the driver.
     protected def prepare_transfer : Nil
-      @callback_error = nil
-      @refused = nil
+      clear_transfer_state
       @error_buffer[0] = 0_u8
     end
 
@@ -309,8 +316,8 @@ module CurlImpersonate
     protected def error_for(code : Code) : Exception?
       return @callback_error if @callback_error
       return if code.ok?
-      if (address = @refused) && code.couldnt_connect?
-        return BlockedAddressError.new("Refused to connect to #{address.address}: blocked by the connection guard", code, address: address)
+      if (address = @refused) && !@allowed && code.couldnt_connect?
+        return blocked(address, code)
       end
       Error.from(code, error_message)
     end
@@ -384,6 +391,7 @@ module CurlImpersonate
     end
 
     protected def open_socket(address : LibCurl::Sockaddr*) : LibCurl::SocketT
+      return LibCurl::SocketT.new(LibCurl::SOCKET_BAD) if @callback_error
       family = address.value.family
       if (guard = @connection_guard) && (family == LibC::AF_INET || family == LibC::AF_INET6)
         ip = Socket::IPAddress.from(address.value.addr.to_unsafe.as(LibC::Sockaddr*), address.value.addrlen)
@@ -391,11 +399,41 @@ module CurlImpersonate
           @refused = ip
           return LibCurl::SocketT.new(LibCurl::SOCKET_BAD)
         end
+        @allowed = true
       end
       LibC.socket(address.value.family, address.value.socktype | LibC::SOCK_CLOEXEC, address.value.protocol)
     rescue ex
       @callback_error ||= ex
       LibCurl::SocketT.new(LibCurl::SOCKET_BAD)
+    end
+
+    # Called once per hop, when its connection is established or reused and before its request
+    # is sent; `false` aborts the transfer.
+    protected def connection_ready(primary_ip : LibC::Char*, primary_port : LibC::Int) : Bool
+      return false if @callback_error
+      if !@allowed && (guard = @connection_guard) && !primary_ip.null? && primary_ip.value != 0
+        ip = Socket::IPAddress.new(String.new(primary_ip), primary_port)
+        unless guard.call(ip)
+          @callback_error = blocked(ip, Code::COULDNT_CONNECT)
+          return false
+        end
+      end
+      @refused = nil
+      @allowed = false
+      true
+    rescue ex
+      @callback_error ||= ex
+      false
+    end
+
+    private def blocked(address : Socket::IPAddress, code : Code) : BlockedAddressError
+      BlockedAddressError.new("Refused to connect to #{address.address}: blocked by the connection guard", code, address: address)
+    end
+
+    private def clear_transfer_state : Nil
+      @callback_error = nil
+      @refused = nil
+      @allowed = false
     end
 
     protected def send_body(buffer : Bytes) : LibC::SizeT

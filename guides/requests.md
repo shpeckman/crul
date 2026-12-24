@@ -14,14 +14,40 @@ end
 
 A session without a block must be closed with `Session#close`. Requests block only the calling fiber; one session serves many fibers at once. `Session.new(max_clients: 10)` caps the connections open at once; further requests wait for a free one.
 
-`guard:` is called with every address the session is about to connect to, after DNS resolution and on redirects; returning `false` refuses the connection. A request whose addresses are all refused raises `BlockedAddressError`. Through a proxy the guard sees the proxy's address. The guard runs on the transfer thread and must not block.
+`guard:` is called with every address the session is about to connect to, after DNS resolution and on redirects, and again when a request reuses a connection; returning `false` refuses the connection. A request whose addresses are all refused raises `BlockedAddressError` and is not retried. An exception raised by the guard fails the request. Through a proxy the guard sees the proxy's address. The guard must not block; it runs on a background thread (the session's or a WebSocket's), one call at a time per session.
 
 ```crystal
-internet = ->(address : Socket::IPAddress) { !address.loopback? && !address.private? && !address.link_local? }
+# Public addresses only.
+internet = ->(address : Socket::IPAddress) do
+  if v6 = Socket::IPAddress.parse_v6_fields?(address.address)
+    # 2000::/3 without 2001::/23, 2001:db8::/32, 2002::/16 and 3fff::/20.
+    case {v6[0], v6[1]}
+    when {0x2001, 0...0x200}, {0x2001, 0xdb8}, {0x2002, _}, {0x3fff, 0...0x1000} then false
+    else                                                                              v6[0] & 0xe000 == 0x2000
+    end
+  elsif v4 = Socket::IPAddress.parse_v4_fields?(address.address)
+    # Shared, protocol, documentation, 6to4 relay and benchmark ranges.
+    case {v4[0], v4[1], v4[2]}
+    when {100, 64..127, _}, {192, 0, 0}, {192, 0, 2}, {192, 88, 99}, {198, 18..19, _}, {198, 51, 100}, {203, 0, 113}
+      false
+    else
+      0 < v4[0] < 224 && !address.loopback? && !address.private? && !address.link_local?
+    end
+  else
+    false
+  end
+end
+
 CurlImpersonate::Session.open(guard: internet) do |session|
   session.get("http://127.0.0.1/") # raises CurlImpersonate::BlockedAddressError
 end
 ```
+
+A session with a guard:
+
+- sends only `http`, `https`, `ws` and `wss` URLs; others, such as `file://`, raise `InvalidURL`;
+- ignores the `cache` option, since a stored response may come from an address the guard refuses;
+- does not show the guard its connection to the `doh_url` resolver, so take that URL from trusted configuration only.
 
 The module methods (`CurlImpersonate.get(url, **options)` and the others) send one request through a temporary session.
 
@@ -72,25 +98,25 @@ session.post("/upload", multipart: form)
 | `proxies`          | `Hash(String, String)`                      | none       | Proxy per target, keyed `"scheme://host"`, `"all://host"`, `"scheme"` or `"all"`, first match in that order; excludes `proxy` |
 | `proxy_auth`       | `{String, String}`                          | none       | Proxy user name and password |
 | `trust_env`        | `Bool`                                      | `true`     | Uses the `http_proxy`, `https_proxy`, `all_proxy` and `no_proxy` environment variables when no proxy is given, and the CA bundle of `SSL_CERT_FILE`, `CURL_CA_BUNDLE` or `REQUESTS_CA_BUNDLE` (first existing file) when `verify` is `true` |
-| `timeout`          | `Time::Span`                                | 30 seconds | Whole-transfer timeout; for streamed responses, the connect timeout and the longest stall |
+| `timeout`          | `Time::Span`                                | 30 seconds | Timeout of each attempt; for streamed responses, the connect timeout and the longest stall. The shorter of `timeout` and `max_time` applies |
 | `connect_timeout`  | `Time::Span`                                | none       | Connect timeout |
-| `max_time`         | `Time::Span`                                | none       | Limit on the whole request, including a streamed body |
+| `max_time`         | `Time::Span`                                | none       | Limit on the whole request, including retries, their delays and a streamed body; for WebSockets, on the handshake. Zero means no limit, a negative span fails at once |
 | `follow_redirects` | `Bool`, `Follow`                            | `true`     | Follows redirects; a `Follow` picks the policy, see below |
 | `max_redirects`    | `Int32`                                     | 30         | Maximum redirects to follow |
 | `verify`           | `Bool`, `String`                            | `true`     | Verifies certificates; a `String` is the path of a CA bundle |
 | `cert`             | `String`, `{cert, key}`, `{cert, key, password}` | none  | Client certificate: PEM file path, with a separate key file and the key's password |
 | `interface`        | `String`                                    | none       | Network interface, local IP address or host name to send from |
 | `dns`              | `String`, `Array(String)`                   | system's   | DNS servers (`"1.1.1.1"`, `"[::1]:53"`) |
-| `doh_url`          | `String`                                    | none       | DNS-over-HTTPS resolver URL |
+| `doh_url`          | `String`                                    | none       | DNS-over-HTTPS resolver URL; the session's `guard:` does not see the connection to it |
 | `referer`          | `String`                                    | none       | `Referer` header |
 | `max_recv_speed`   | `Int`                                       | none       | Download limit in bytes per second |
 | `accept_encoding`  | `String`                                    | see below  | `Accept-Encoding` header and the encodings decoded |
 | `default_encoding` | `String`                                    | `"utf-8"`  | Charset of `Response#body` when the response names none |
 | `quote`            | `String`, `Bool`                            | `""`       | Percent-encodes characters URLs may not contain; the characters of a `String` are encoded as well; `false` sends the URL as given |
 | `discard_cookies`  | `Bool`                                      | `false`    | Keeps the session's cookie jar unchanged by responses; see [Cookies](cookies.md) |
-| `cache`            | `Cache`, `Time::Span`                       | none       | Response cache; see [Caching](caching.md) |
+| `cache`            | `Cache`, `Time::Span`                       | none       | Response cache; see [Caching](caching.md). Ignored by sessions with a `guard:` |
 | `http_version`     | `HttpVersion`                               | target's   | HTTP version to use |
-| `retry`            | `Int32`, `Retry`                            | 0          | Retries of requests that fail with a `RequestError` |
+| `retry`            | `Int32`, `Retry`                            | 0          | Retries of requests that fail with a `RequestError`, except `BlockedAddressError` |
 | `raise_for_status` | `Bool`                                      | `false`    | Raises `HTTPError` for 4xx and 5xx responses |
 | `debug`            | `Bool`                                      | `false`    | Writes libcurl's connection, header and data trace to `STDERR` in the style of `curl --verbose` |
 | `curl_options`     | `Hash(Opt, Bool \| Int \| String \| ...)`   | none       | Raw libcurl options, set last; see [libcurl easy handles](libcurl.md) |

@@ -1,6 +1,6 @@
 # Caching
 
-The `cache` option answers repeated requests from stored responses. A request is looked up by method, URL and body when its method is in `Cache#methods` (`GET` by default); a 2xx or 3xx response is stored. Streamed requests and requests with an `IO` or multipart body bypass the cache. Cookies of a cached response go to the session's jar, and `raise_for_status` applies as usual.
+The `cache` option answers repeated requests from stored responses. A request is looked up by method, URL and body when its method is in `Cache#methods` (`GET` by default); a 2xx or 3xx response is stored. Streamed requests, requests with an `IO` or multipart body and all requests of a session with a `guard:` bypass the cache. Cookies of a cached response go to the session's jar, and `raise_for_status` applies as usual.
 
 ```crystal
 cache = CurlImpersonate::FileCache.new("/tmp/http-cache", expires: 1.hour, ignored_params: ["utm_source"])

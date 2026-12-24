@@ -42,6 +42,7 @@ module CurlImpersonate
     private MAX_FRAME         = 65_536
     private INBOX_CAPACITY    =    256
     private MAX_CLOSE_MESSAGE =    123
+    private HANDSHAKE_POLL_MS =   1000
 
     private record Frame, flags : Int32, data : Bytes
 
@@ -85,15 +86,24 @@ module CurlImpersonate
     @retry_at : Time::Instant?
     @wake_read : Int32
     @wake_write : Int32
+    @multi : LibCurl::CURLM
     @context : Fiber::ExecutionContext::Isolated
 
-    protected def initialize(@curl : Curl, @max_message_size : Int32, @autoclose : Bool, @retry : Retry?)
+    # The handshake fails once *deadline* passes.
+    protected def initialize(@curl : Curl, @max_message_size : Int32, @autoclose : Bool, @retry : Retry?, deadline : Time::Instant? = nil)
       @curl.setopt(Opt::CONNECT_ONLY, 2)
       @curl.setopt(Opt::TCP_NODELAY, true)
       pipe = StaticArray(LibC::Int, 2).new(0)
       raise WebSocketError.new("Failed to create wakeup pipe") unless LibC.pipe2(pipe, LibC::O_CLOEXEC | LibC::O_NONBLOCK) == 0
       @wake_read, @wake_write = pipe[0], pipe[1]
-      @context = Fiber::ExecutionContext::Isolated.new("curl_impersonate-ws") { serve }
+      @multi = LibCurl.multi_init
+      if @multi.null?
+        LibC.close(@wake_read)
+        LibC.close(@wake_write)
+        raise WebSocketError.new("Failed to initialize curl multi handle")
+      end
+      @curl.prepare_transfer
+      @context = Fiber::ExecutionContext::Isolated.new("curl_impersonate-ws") { serve(deadline) }
       if error = @opened.receive
         @context.wait
         raise error
@@ -320,16 +330,10 @@ module CurlImpersonate
     end
 
     # Connection thread: performs the handshake, then moves frames until the connection ends.
-    private def serve : Nil
-      code = LibCurl.easy_perform(@curl.handle)
-      unless code.ok?
-        cause = Error.from(code, @curl.error_message)
-        @opened.send(WebSocketError.new("WebSocket handshake failed: #{cause.message}", code, cause))
-        return
-      end
-      changes = @curl.getinfo(Info::COOKIECHANGES).as(Array(String)) rescue [] of String
-      @lock.synchronize { @cookie_changes = changes }
-      @opened.send(nil)
+    private def serve(deadline : Time::Instant?) : Nil
+      error = open(deadline)
+      @opened.send(error)
+      return if error
       socket = @curl.getinfo(Info::ACTIVESOCKET).as(Int64).to_i32
       loop do
         run_commands
@@ -346,6 +350,41 @@ module CurlImpersonate
       @lock.synchronize { @error ||= ex }
     ensure
       shutdown
+    end
+
+    # Performs the handshake and returns the error that prevented it.
+    private def open(deadline : Time::Instant?) : Exception?
+      if cause = @curl.error_for(handshake(deadline))
+        return WebSocketError.new("WebSocket handshake failed: #{cause.message}", cause.as?(Error).try(&.code), cause)
+      end
+      changes = @curl.getinfo(Info::COOKIECHANGES).as(Array(String)) rescue [] of String
+      @lock.synchronize { @cookie_changes = changes }
+      nil
+    rescue ex
+      ex
+    end
+
+    # Drives the handshake on a multi handle of its own: libcurl applies no TIMEOUT_MS to
+    # CONNECT_ONLY transfers once connected. The curl handle stays in the multi handle until
+    # `#shutdown`, as removing it closes the connection.
+    private def handshake(deadline : Time::Instant?) : Code
+      return Code::OPERATION_TIMEDOUT if deadline && Time.instant >= deadline
+      return Code::FAILED_INIT unless LibCurl.multi_add_handle(@multi, @curl.handle).ok?
+      loop do
+        running = 0
+        return Code::FAILED_INIT unless LibCurl.multi_perform(@multi, pointerof(running)).ok?
+        queued = 0
+        until (message = LibCurl.multi_info_read(@multi, pointerof(queued))).null?
+          return message.value.data.result if message.value.msg == LibCurl::MSG_DONE
+        end
+        timeout = HANDSHAKE_POLL_MS
+        if deadline
+          remaining = (deadline - Time.instant).total_milliseconds.ceil.to_i64
+          return Code::OPERATION_TIMEDOUT if remaining <= 0
+          timeout = Math.min(remaining, HANDSHAKE_POLL_MS.to_i64).to_i32
+        end
+        LibCurl.multi_poll(@multi, nil, 0, timeout, nil)
+      end
     end
 
     private def run_commands : Nil
@@ -517,7 +556,9 @@ module CurlImpersonate
       @sends.each &.reply.send(closed)
       @sends.clear
       finish(nil)
+      LibCurl.multi_remove_handle(@multi, @curl.handle)
       @curl.close
+      LibCurl.multi_cleanup(@multi)
       LibC.close(@wake_read)
       LibC.close(@wake_write)
     end

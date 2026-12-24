@@ -88,6 +88,8 @@ module CurlImpersonate
   end
 
   # Raised when the *guard* of a `Session` refused every address of the server.
+  #
+  # The `retry:` option does not apply to it.
   class BlockedAddressError < ConnectionError
     # The last address the guard refused, when known.
     getter address : Socket::IPAddress?
