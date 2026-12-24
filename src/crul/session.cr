@@ -410,7 +410,9 @@ module Crul
         curl.setopt(Opt::CAINFO, verify)
         curl.setopt(Opt::PROXY_CAINFO, verify)
       when true
-        if options.trust_env && (bundle = Session.environment_ca_bundle)
+        bundle = Session.environment_ca_bundle if options.trust_env
+        bundle ||= Session.system_ca_bundle(curl.getinfo(Info::CAINFO).as?(String))
+        if bundle
           curl.setopt(Opt::CAINFO, bundle)
           curl.setopt(Opt::PROXY_CAINFO, bundle)
         end
@@ -441,6 +443,22 @@ module Crul
         path = ENV[name]?
         return path if path && !path.empty? && File.file?(path)
       end
+    end
+
+    # Where systems keep their CA bundle when it is not at the path built into libcurl.
+    private SYSTEM_CA_BUNDLES = {
+      "/etc/ssl/certs/ca-certificates.crt",                # Debian, Ubuntu, Arch, Gentoo
+      "/etc/pki/tls/certs/ca-bundle.crt",                  # RHEL, older Fedora
+      "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem", # Fedora, RHEL
+      "/etc/ssl/ca-bundle.pem",                            # openSUSE
+      "/etc/ssl/cert.pem",                                 # Alpine, macOS, BSD
+    }
+
+    # :nodoc:
+    # Returns the first of *candidates* that exists, or `nil` when the *default* of libcurl does.
+    def self.system_ca_bundle(default : String?, candidates : Enumerable(String) = SYSTEM_CA_BUNDLES) : String?
+      return if default && File.file?(default)
+      candidates.find { |path| File.file?(path) }
     end
 
     private DEBUG_PREFIXES = {

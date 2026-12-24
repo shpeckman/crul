@@ -103,7 +103,7 @@ session.post("/upload", multipart: form)
 | `max_time`         | `Time::Span`                                | none       | Limit on the whole request, including retries, their delays and a streamed body; for WebSockets, on the handshake. Zero means no limit, a negative span fails at once |
 | `follow_redirects` | `Bool`, `Follow`                            | `true`     | Follows redirects; a `Follow` picks the policy, see below |
 | `max_redirects`    | `Int32`                                     | 30         | Maximum redirects to follow |
-| `verify`           | `Bool`, `String`                            | `true`     | Verifies certificates; a `String` is the path of a CA bundle |
+| `verify`           | `Bool`, `String`                            | `true`     | Verifies certificates with the CA bundle of the system; a `String` is the path of another one |
 | `cert`             | `String`, `{cert, key}`, `{cert, key, password}` | none  | Client certificate: PEM file path, with a separate key file and the key's password |
 | `interface`        | `String`                                    | none       | Network interface, local IP address or host name to send from |
 | `dns`              | `String`, `Array(String)`                   | system's   | DNS servers (`"1.1.1.1"`, `"[::1]:53"`) |

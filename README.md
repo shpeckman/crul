@@ -36,11 +36,7 @@ curl -fsSL https://github.com/shpeckman/crul/releases/latest/download/install.sh
 
 End the command with `| sh -s -- --force` to upgrade, or `| sh -s -- --prefix DIRECTORY` to install elsewhere.
 
-HTTPS requests need the CA certificates of the system, usually the `ca-certificates` package. On RHEL and its relatives, name their location if requests fail with `error adding trust anchors`:
-
-```sh
-export SSL_CERT_FILE=/etc/pki/tls/certs/ca-bundle.crt
-```
+HTTPS requests need the CA certificates of the system, usually the `ca-certificates` package. Set `SSL_CERT_FILE` to use another CA bundle.
 
 `packager build . --output dist` builds archives and a `.run` installer of the `crul` program with [Packager](https://github.com/shpeckman/Packager). They contain the library, so the installed program does not need the shard:
 
