@@ -1,9 +1,9 @@
 require "./spec_helper"
-require "../src/curl_impersonate/cli"
+require "../src/crul/cli"
 
 # Points the fingerprint store and capture certificates at a temporary directory.
 private def with_config_dir(&)
-  directory = File.tempname("curl_impersonate-config")
+  directory = File.tempname("crul-config")
   previous = ENV["IMPERSONATE_CONFIG_DIR"]?
   ENV["IMPERSONATE_CONFIG_DIR"] = directory
   begin
@@ -20,45 +20,45 @@ end
 
 private def cli(*arguments : String) : {Int32, String, String}
   output, error = IO::Memory.new, IO::Memory.new
-  status = CurlImpersonate::CLI.run(arguments.to_a, output, error)
+  status = Crul::CLI.run(arguments.to_a, output, error)
   {status, output.to_s, error.to_s}
 end
 
-describe CurlImpersonate::Fingerprint do
+describe Crul::Fingerprint do
   it "saves, loads and deletes stored fingerprints" do
     with_config_dir do
-      fingerprint = CurlImpersonate::Fingerprint.new
+      fingerprint = Crul::Fingerprint.new
       fingerprint.client = "custom"
       fingerprint.save("mine")
 
-      CurlImpersonate::Fingerprint.stored.keys.should eq ["mine"]
-      CurlImpersonate::Fingerprint.load("mine").client.should eq "custom"
-      CurlImpersonate::Fingerprint.delete("mine").should be_true
-      CurlImpersonate::Fingerprint.load?("mine").should be_nil
-      expect_raises(CurlImpersonate::ImpersonateError, "Fingerprint not found: mine") do
-        CurlImpersonate::Fingerprint.load("mine")
+      Crul::Fingerprint.stored.keys.should eq ["mine"]
+      Crul::Fingerprint.load("mine").client.should eq "custom"
+      Crul::Fingerprint.delete("mine").should be_true
+      Crul::Fingerprint.load?("mine").should be_nil
+      expect_raises(Crul::ImpersonateError, "Fingerprint not found: mine") do
+        Crul::Fingerprint.load("mine")
       end
     end
   end
 
   it "uses a stored fingerprint as impersonate target" do
     with_config_dir do
-      fingerprint = CurlImpersonate::Fingerprint.new
+      fingerprint = Crul::Fingerprint.new
       fingerprint.headers = {"User-Agent" => "Stored/1.0"}
       fingerprint.save("stored")
 
-      response = CurlImpersonate.get(TestServer.url("/echo"), impersonate: "stored")
+      response = Crul.get(TestServer.url("/echo"), impersonate: "stored")
       response.json["headers"]["User-Agent"].as_s.should eq "Stored/1.0"
     end
   end
 end
 
-describe CurlImpersonate::Capture do
+describe Crul::Capture do
   it "captures and verifies libcurl-impersonate's own fingerprint" do
     with_config_dir do
-      CurlImpersonate::Capture.open do |capture|
+      Crul::Capture.open do |capture|
         2.times do
-          CurlImpersonate::Session.open(impersonate: "chrome", verify: capture.ca_certificate) do |session|
+          Crul::Session.open(impersonate: "chrome", verify: capture.ca_certificate) do |session|
             session.get(capture.url("chrome")).status_code.should eq 200
           end
         end
@@ -77,13 +77,13 @@ describe CurlImpersonate::Capture do
       pending!("quic-capture is not on PATH")
     end
     with_config_dir do
-      CurlImpersonate::Capture.open(http3: true) do |capture|
+      Crul::Capture.open(http3: true) do |capture|
         capture.http3?.should be_true
         2.times do
-          CurlImpersonate::Session.open(impersonate: "chrome", verify: capture.ca_certificate) do |session|
+          Crul::Session.open(impersonate: "chrome", verify: capture.ca_certificate) do |session|
             session.get(capture.url("h3")).status_code.should eq 200
-            response = session.get(capture.url("h3"), http_version: CurlImpersonate::HttpVersion::V3ONLY)
-            response.http_version.should eq CurlImpersonate::HttpVersion::V3
+            response = session.get(capture.url("h3"), http_version: Crul::HttpVersion::V3ONLY)
+            response.http_version.should eq Crul::HttpVersion::V3
           end
         end
         fingerprint = capture.fingerprint("h3", http3: true, timeout: 10.seconds)
@@ -99,7 +99,7 @@ describe CurlImpersonate::Capture do
 
   it "requires http3: true for HTTP/3 capture" do
     with_config_dir do
-      CurlImpersonate::Capture.open do |capture|
+      Crul::Capture.open do |capture|
         capture.http3?.should be_false
         expect_raises(ArgumentError, /HTTP\/3 capture is off/) do
           capture.fingerprint("h3", http3: true, timeout: 200.milliseconds)
@@ -110,8 +110,8 @@ describe CurlImpersonate::Capture do
 
   it "times out without connections" do
     with_config_dir do
-      CurlImpersonate::Capture.open do |capture|
-        expect_raises(CurlImpersonate::TimeoutError, /No capture of idle/) do
+      Crul::Capture.open do |capture|
+        expect_raises(Crul::TimeoutError, /No capture of idle/) do
           capture.fingerprint("idle", timeout: 200.milliseconds)
         end
       end
@@ -120,7 +120,7 @@ describe CurlImpersonate::Capture do
 
   it "imports TrackMe JSON" do
     warnings = [] of String
-    fingerprint = CurlImpersonate::Capture.import([trackme], warnings)
+    fingerprint = Crul::Capture.import([trackme], warnings)
 
     fingerprint.client.should eq "curl"
     fingerprint.headers.should eq({"user-agent" => "curl/8.11.1", "accept" => "*/*"})
@@ -131,13 +131,13 @@ describe CurlImpersonate::Capture do
   end
 
   it "rejects documents that are not TrackMe JSON" do
-    expect_raises(CurlImpersonate::ImpersonateError, /Not a TrackMe document/) do
-      CurlImpersonate::Capture.import(["{}"])
+    expect_raises(Crul::ImpersonateError, /Not a TrackMe document/) do
+      Crul::Capture.import(["{}"])
     end
   end
 end
 
-describe CurlImpersonate::CLI do
+describe Crul::CLI do
   it "imports, lists, shows, verifies and removes fingerprints" do
     with_config_dir do |directory|
       path = File.join(directory, "trackme.json")

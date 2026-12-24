@@ -1,4 +1,4 @@
-name: curl_impersonate
+name: crul
 version: 0.2.1
 
 description: |
@@ -13,7 +13,7 @@ crystal: ">= 1.23.0"
 license: MIT
 
 targets:
-  curl_impersonate:
+  crul:
     main: src/cli.cr
 
 scripts:

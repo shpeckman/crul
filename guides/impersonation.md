@@ -2,10 +2,10 @@
 
 ## Targets
 
-`impersonate` takes a versioned target such as `"chrome136"`, `"safari184_ios"` or `"firefox144"`, or an alias that follows the newest version: `chrome`, `chrome_android`, `edge`, `safari`, `safari_ios`, `safari_beta`, `safari_ios_beta`, `firefox`, `tor`. `CurlImpersonate::TARGETS` lists the versioned targets and `TARGET_ALIASES` the aliases. An unknown target raises `ImpersonateError`.
+`impersonate` takes a versioned target such as `"chrome136"`, `"safari184_ios"` or `"firefox144"`, or an alias that follows the newest version: `chrome`, `chrome_android`, `edge`, `safari`, `safari_ios`, `safari_beta`, `safari_ios_beta`, `firefox`, `tor`. `Crul::TARGETS` lists the versioned targets and `TARGET_ALIASES` the aliases. An unknown target raises `ImpersonateError`.
 
 ```crystal
-CurlImpersonate.get("https://tls.browserleaks.com/json", impersonate: "safari_ios")
+Crul.get("https://tls.browserleaks.com/json", impersonate: "safari_ios")
 ```
 
 With `default_headers: false`, the target sets the TLS and HTTP/2 fingerprint but not the browser's headers.
@@ -13,11 +13,11 @@ With `default_headers: false`, the target sets the TLS and HTTP/2 fingerprint bu
 ## Custom fingerprints
 
 ```crystal
-CurlImpersonate.get(
+Crul.get(
   "https://tls.browserleaks.com/json",
   ja3: "771,4865-4866-4867-49195-49199,0-23-65281-10-11-35-16-5-13-18-51-45-43-27,29-23-24,0",
   akamai: "1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p",
-  extra_fp: CurlImpersonate::ExtraFingerprint.new(tls_grease: true, tls_permute_extensions: true),
+  extra_fp: Crul::ExtraFingerprint.new(tls_grease: true, tls_permute_extensions: true),
 )
 ```
 
@@ -34,8 +34,8 @@ Perk (HTTP/3): `settings|pseudo_header_order|quic_transport_parameters`.
 A `Fingerprint` describes a complete client, as JSON with the field names of curl_cffi's fingerprint files:
 
 ```crystal
-fingerprint = CurlImpersonate::Fingerprint.from_json(File.read("chrome.json"))
-session = CurlImpersonate::Session.new(impersonate: fingerprint)
+fingerprint = Crul::Fingerprint.from_json(File.read("chrome.json"))
+session = Crul::Session.new(impersonate: fingerprint)
 fingerprint.differences(other) # => names of the fields that differ
 ```
 
@@ -45,27 +45,27 @@ Fingerprints saved with `Fingerprint#save(name)` live in `fingerprints.json` in 
 
 ```crystal
 fingerprint.save("my-chrome")
-CurlImpersonate.get(url, impersonate: "my-chrome")
-CurlImpersonate::Fingerprint.stored    # => {"my-chrome" => #<CurlImpersonate::Fingerprint ...>}
-CurlImpersonate::Fingerprint.load("my-chrome")
-CurlImpersonate::Fingerprint.load?("missing") # => nil
-CurlImpersonate::Fingerprint.delete("my-chrome")
+Crul.get(url, impersonate: "my-chrome")
+Crul::Fingerprint.stored           # => {"my-chrome" => #<Crul::Fingerprint ...>}
+Crul::Fingerprint.load("my-chrome")
+Crul::Fingerprint.load?("missing") # => nil
+Crul::Fingerprint.delete("my-chrome")
 ```
 
 `Fingerprint.load` raises `ImpersonateError` (`Fingerprint not found: <name>`) for an unknown name.
 
 ## Capturing fingerprints
 
-`require "curl_impersonate/capture"` adds `CurlImpersonate::Capture`, a local HTTPS server that records the TLS ClientHello and the HTTP/2 settings, priority and headers of clients that connect to it, and turns them into a `Fingerprint`. It needs the `openssl` command to create its CA and certificate, kept in `capture/` under the config directory.
+`require "crul/capture"` adds `Crul::Capture`, a local HTTPS server that records the TLS ClientHello and the HTTP/2 settings, priority and headers of clients that connect to it, and turns them into a `Fingerprint`. It needs the `openssl` command to create its CA and certificate, kept in `capture/` under the config directory.
 
 ```crystal
-require "curl_impersonate/capture"
+require "crul/capture"
 
-CurlImpersonate::Capture.open do |capture|
-  capture.browser("firefox").save("firefox")       # headless local browser
-  puts capture.url("phone")                        # open this on another device...
-  capture.fingerprint("phone").save("phone")       # ...and wait for it
-  capture.verify(CurlImpersonate::Fingerprint.load("firefox")) # => [] when reproduced
+Crul::Capture.open do |capture|
+  capture.browser("firefox").save("firefox")        # headless local browser
+  puts capture.url("phone")                         # open this on another device...
+  capture.fingerprint("phone").save("phone")        # ...and wait for it
+  capture.verify(Crul::Fingerprint.load("firefox")) # => [] when reproduced
 end
 ```
 

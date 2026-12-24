@@ -1,6 +1,6 @@
 require "spec"
 require "http/server"
-require "../src/curl_impersonate"
+require "../src/crul"
 
 module TestServer
   class_getter address : String = start
@@ -87,7 +87,7 @@ end
 
 # Returns curl options resolving *host* to the comma separated *addresses*, tried in order.
 def resolve(host : String, port : Int32, addresses : String)
-  {CurlImpersonate::Opt::RESOLVE => ["#{host}:#{port}:#{addresses}"]}
+  {Crul::Opt::RESOLVE => ["#{host}:#{port}:#{addresses}"]}
 end
 
 # Returns a port of 127.0.0.1 nothing listens on.

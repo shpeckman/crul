@@ -1,4 +1,4 @@
-# curl_impersonate
+# crul
 
 HTTP client for Crystal that impersonates the TLS, HTTP/2 and HTTP/3 fingerprints of real browsers. It is a port of the Python library [curl_cffi](https://github.com/lexiforest/curl_cffi) and is built on [libcurl-impersonate](https://github.com/lexiforest/curl-impersonate).
 
@@ -20,29 +20,29 @@ Add the dependency to `shard.yml`:
 
 ```yaml
 dependencies:
-  curl_impersonate:
-    github: shpeckman/curl_impersonate
+  crul:
+    github: shpeckman/crul
 ```
 
-Run `shards install`. The postinstall script downloads the libcurl-impersonate release that matches the shard into `ext/`; `curl` or `wget` and `tar` must be available. Binaries link against that library through an rpath, so keep the `lib/curl_impersonate/ext` directory next to the project or install the library on the system path.
+Run `shards install`. The postinstall script downloads the libcurl-impersonate release that matches the shard into `ext/`; `curl` or `wget` and `tar` must be available. Binaries link against that library through an rpath, so keep the `lib/crul/ext` directory next to the project or install the library on the system path.
 
 ## Usage
 
 ```crystal
-require "curl_impersonate"
+require "crul"
 
-response = CurlImpersonate.get("https://tls.browserleaks.com/json", impersonate: "chrome")
+response = Crul.get("https://tls.browserleaks.com/json", impersonate: "chrome")
 response.status_code       # => 200
 response.json["ja3n_hash"] # => "..."
 
-CurlImpersonate::Session.open(impersonate: "safari", base_url: "https://example.com") do |session|
+Crul::Session.open(impersonate: "safari", base_url: "https://example.com") do |session|
   session.post("/login", json: {user: "me", password: "secret"})
   puts session.get("/account", params: {"tab" => "orders"}).body
 end
 ```
 
 ```
-$ curl_impersonate get example.com/api q==1 X-Token:abc
+$ crul get example.com/api q==1 X-Token:abc
 ```
 
 ## Guides

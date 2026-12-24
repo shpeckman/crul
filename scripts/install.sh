@@ -13,7 +13,7 @@ if [ -f "$STAMP" ] && [ "$(cat "$STAMP")" = "$VERSION" ] && [ -e "$DEST/libcurl-
 fi
 
 fail() {
-  echo "curl_impersonate: $*" >&2
+  echo "crul: $*" >&2
   exit 1
 }
 
@@ -47,7 +47,7 @@ url="https://github.com/lexiforest/curl-impersonate/releases/download/v$VERSION/
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
-echo "curl_impersonate: downloading $archive"
+echo "crul: downloading $archive"
 if command -v curl > /dev/null 2>&1; then
   curl -fsSL -o "$tmp/$archive" "$url" || fail "download failed: $url"
 elif command -v wget > /dev/null 2>&1; then

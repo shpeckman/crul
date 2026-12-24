@@ -1,3 +1,3 @@
-require "./curl_impersonate/cli"
+require "./crul/cli"
 
-exit CurlImpersonate::CLI.run(ARGV)
+exit Crul::CLI.run(ARGV)

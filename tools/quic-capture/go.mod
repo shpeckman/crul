@@ -1,4 +1,4 @@
-module curl_impersonate/tools/quic-capture
+module crul/tools/quic-capture
 
 go 1.27
 

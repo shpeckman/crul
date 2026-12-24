@@ -3,7 +3,7 @@ name = "wreq-capture"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "Replays wreq-util emulation profiles against a curl_impersonate capture server"
+description = "Replays wreq-util emulation profiles against a crul capture server"
 
 [dependencies]
 serde_json = "1"

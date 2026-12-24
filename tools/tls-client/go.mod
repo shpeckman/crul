@@ -1,4 +1,4 @@
-module curl_impersonate/tools/tls-client
+module crul/tools/tls-client
 
 go 1.27
 
