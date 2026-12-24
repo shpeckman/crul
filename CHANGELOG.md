@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.4.0] - 2026-12-24
+
+### Added
+
+- package the crul program with Packager
+
+### Fixed
+
+- verify the libcurl-impersonate download checksum
+
 ## [0.3.0] - 2026-12-24
 
 ### Breaking
