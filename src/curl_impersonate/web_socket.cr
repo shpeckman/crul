@@ -368,6 +368,7 @@ module CurlImpersonate
     # CONNECT_ONLY transfers once connected. The curl handle stays in the multi handle until
     # `#shutdown`, as removing it closes the connection.
     private def handshake(deadline : Time::Instant?) : Code
+      return Code::OPERATION_TIMEDOUT if deadline && Time.instant >= deadline
       return Code::FAILED_INIT unless LibCurl.multi_add_handle(@multi, @curl.handle).ok?
       loop do
         running = 0

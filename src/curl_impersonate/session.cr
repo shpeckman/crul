@@ -32,10 +32,10 @@ module CurlImpersonate
     # *max_clients* limits the connections the session opens at once; further requests wait
     # for a free connection.
     #
-    # *guard* is called with each address the session is about to connect to, including those
-    # of redirects and those of every address a host name resolves to; returning `false`
-    # refuses the connection, and a request whose addresses are all refused raises
-    # `BlockedAddressError`. With a proxy it sees the proxy's address. The session's requests
+    # *guard* is called with the address of each connection the session is about to open or
+    # reuse, including those of redirects and those of every address a host name resolves to;
+    # returning `false` refuses the connection, and a request whose addresses are all refused
+    # raises `BlockedAddressError`. With a proxy it sees the proxy's address. The session's requests
     # share their connections, so the guard applies to the whole session. It is called on a
     # background thread, one call at a time, and must not block; an exception it raises fails
     # the request.
@@ -175,6 +175,9 @@ module CurlImpersonate
     private def with_retry(options : Options, payload : Payload, &)
       policy = options.retry || Retry.new(0)
       deadline = deadline_for(options)
+      if deadline && Time.instant >= deadline
+        raise Error.from(Code::OPERATION_TIMEDOUT, "max_time ran out before the request")
+      end
       attempt = 0
       loop do
         begin
@@ -192,9 +195,10 @@ module CurlImpersonate
       end
     end
 
-    # When `max_time` runs out; it covers all attempts of a request. Zero means no limit.
+    # When `max_time` runs out; it covers all attempts of a request. Zero means no limit,
+    # a negative span has already run out.
     private def deadline_for(options : Options) : Time::Instant?
-      options.max_time.try { |limit| Time.instant + limit if limit.positive? }
+      options.max_time.try { |limit| Time.instant + limit unless limit.zero? }
     end
 
     # Transfers and WebSocket handshakes run on different threads but share one guard.
@@ -300,8 +304,7 @@ module CurlImpersonate
         if guard = @guard
           # Other schemes, such as `file`, never reach the guard.
           curl.setopt(Opt::PROTOCOLS_STR, "http,https,ws,wss")
-          # libcurl's own connection to the DoH server skips the guard but joins the pool.
-          curl.guard_connections(reused: !options.doh_url.nil?, &guard)
+          curl.guard_connections(&guard)
         end
         @cookies.header(options.cookies).try { |value| curl.setopt(Opt::COOKIE, value) }
         configure_transport(curl, options, deadline, stream)

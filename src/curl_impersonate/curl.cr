@@ -69,7 +69,6 @@ module CurlImpersonate
     @on_done : (Code ->)?
     @on_start : (->)?
     @connection_guard : (Socket::IPAddress -> Bool)?
-    @guard_reused = false
     # Guard decisions of the current hop; `#connection_ready` ends a hop.
     @refused : Socket::IPAddress?
     @allowed = false
@@ -196,15 +195,12 @@ module CurlImpersonate
       self
     end
 
-    # Calls the block before each new connection with the address to connect to; returning
-    # `false` refuses the connection. Used by `Session`, whose connection pool holds only
-    # connections its guard allowed, except those libcurl opens itself to a DNS-over-HTTPS
-    # server; *reused* also calls the block for connections taken from the pool. `#perform`
-    # shares a process-wide pool, where a handle may reuse a connection the guard never saw.
-    protected def guard_connections(*, reused : Bool = false, &block : Socket::IPAddress -> Bool) : self
+    # Calls the block with the address of each connection a request is about to open or reuse;
+    # returning `false` refuses the connection. Reused ones are included because libcurl's own
+    # connections to a DNS-over-HTTPS server join the pool without passing the block.
+    protected def guard_connections(&block : Socket::IPAddress -> Bool) : self
       check_open
       @connection_guard = block
-      @guard_reused = reused
       LibCurl.easy_setopt(@handle, Opt::OPENSOCKETFUNCTION, OPEN_SOCKET)
       LibCurl.easy_setopt(@handle, Opt::OPENSOCKETDATA, self.as(Void*))
       LibCurl.easy_setopt(@handle, Opt::PREREQFUNCTION, PREREQ)
@@ -415,7 +411,7 @@ module CurlImpersonate
     # is sent; `false` aborts the transfer.
     protected def connection_ready(primary_ip : LibC::Char*, primary_port : LibC::Int) : Bool
       return false if @callback_error
-      if @guard_reused && !@allowed && (guard = @connection_guard) && !primary_ip.null? && primary_ip.value != 0
+      if !@allowed && (guard = @connection_guard) && !primary_ip.null? && primary_ip.value != 0
         ip = Socket::IPAddress.new(String.new(primary_ip), primary_port)
         unless guard.call(ip)
           @callback_error = blocked(ip, Code::COULDNT_CONNECT)

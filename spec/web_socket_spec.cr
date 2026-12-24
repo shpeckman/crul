@@ -92,6 +92,13 @@ describe CurlImpersonate::WebSocket do
     clients.try &.each(&.close)
   end
 
+  it "fails the handshake at once when max_time is negative" do
+    CurlImpersonate::Session.open do |session|
+      error = expect_raises(CurlImpersonate::WebSocketError) { session.websocket(TestServer.ws_url, max_time: -1.second) }
+      error.cause.should be_a(CurlImpersonate::TimeoutError)
+    end
+  end
+
   it "keeps working after max_time once open" do
     CurlImpersonate::Session.open do |session|
       socket = session.websocket(TestServer.ws_url, max_time: 0.5.seconds)

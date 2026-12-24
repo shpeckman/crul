@@ -262,6 +262,13 @@ describe "CurlImpersonate::Session options" do
     expect_raises(CurlImpersonate::TimeoutError) { session.get("/slow", max_time: 0.3.seconds) }
   end
 
+  it "sends nothing when max_time is negative" do
+    hits = session.get("/count").body.to_i
+    expect_raises(CurlImpersonate::TimeoutError) { session.get("/count", max_time: -1.second) }
+    expect_raises(CurlImpersonate::TimeoutError) { session.get("/count", max_time: -1.second) { } }
+    session.get("/count", max_time: 0.seconds).body.to_i.should eq(hits + 1)
+  end
+
   it "applies the shorter of timeout and max_time" do
     elapsed = Time.measure do
       expect_raises(CurlImpersonate::TimeoutError) { session.get("/slow", timeout: 0.3.seconds, max_time: 10.seconds) }
@@ -333,17 +340,14 @@ describe "CurlImpersonate::Session options" do
     FileUtils.rm_rf(path) if path
   end
 
-  it "checks reused connections only with doh_url" do
+  it "checks reused connections" do
     allow = Atomic(Int32).new(1)
     guard = ->(_address : Socket::IPAddress) { allow.get == 1 }
     url = TestServer.url("/echo")
     CurlImpersonate::Session.open(guard: guard) do |guarded|
       guarded.get(url)
       allow.set(0)
-      guarded.get(url).status_code.should eq(200)
-      expect_raises(CurlImpersonate::BlockedAddressError, "Refused to connect to 127.0.0.1") do
-        guarded.get(url, doh_url: "https://127.0.0.1:1/dns-query")
-      end
+      expect_raises(CurlImpersonate::BlockedAddressError, "Refused to connect to 127.0.0.1") { guarded.get(url) }
     end
   end
 
@@ -372,20 +376,29 @@ describe "CurlImpersonate::Session options" do
     # Same proc as in guides/requests.md.
     internet = ->(address : Socket::IPAddress) do
       if v6 = Socket::IPAddress.parse_v6_fields?(address.address)
-        v6[0] & 0xe000 == 0x2000
+        case {v6[0], v6[1]}
+        when {0x2001, 0...0x200}, {0x2001, 0xdb8}, {0x2002, _}, {0x3fff, 0...0x1000} then false
+        else                                                                              v6[0] & 0xe000 == 0x2000
+        end
       elsif v4 = Socket::IPAddress.parse_v4_fields?(address.address)
-        shared = v4[0] == 100 && v4[1] & 0xc0 == 64
-        !shared && 0 < v4[0] < 224 && !address.loopback? && !address.private? && !address.link_local?
+        case {v4[0], v4[1], v4[2]}
+        when {100, 64..127, _}, {192, 0, 0}, {192, 0, 2}, {192, 88, 99}, {198, 18..19, _}, {198, 51, 100}, {203, 0, 113}
+          false
+        else
+          0 < v4[0] < 224 && !address.loopback? && !address.private? && !address.link_local?
+        end
       else
         false
       end
     end
     %w[0.0.0.0 0.1.2.3 127.0.0.1 10.0.0.1 172.16.0.1 192.168.0.1 169.254.169.254 100.64.0.1 100.127.255.255
       224.0.0.1 255.255.255.255 :: ::1 ::127.0.0.1 ::ffff:127.0.0.1 ::ffff:10.0.0.1 ::ffff:169.254.169.254
-      64:ff9b::a00:1 fc00::1 fd00::1 fe80::1 fec0::1 ff02::1].each do |text|
+      64:ff9b::a00:1 fc00::1 fd00::1 fe80::1 fec0::1 ff02::1
+      192.0.0.192 192.0.2.1 192.88.99.1 198.18.0.1 198.19.255.1 198.51.100.1 203.0.113.1
+      2001::1 2001:1ff::1 2001:db8::1 2002:7f00:1:: 2002:a9fe:a9fe:: 3fff::1].each do |text|
       {text, internet.call(Socket::IPAddress.new(text, 80))}.should eq({text, false})
     end
-    %w[93.184.216.34 100.63.0.1 100.128.0.1 2606:4700::1111].each do |text|
+    %w[93.184.216.34 100.63.0.1 100.128.0.1 192.0.1.1 198.17.0.1 198.20.0.1 2001:200::1 2001:4860:4860::8888 2606:4700::1111].each do |text|
       {text, internet.call(Socket::IPAddress.new(text, 80))}.should eq({text, true})
     end
   end
