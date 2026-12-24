@@ -15,7 +15,7 @@ dependencies:
 - Re-run manually: `sh lib/crul/scripts/install.sh`.
 - `require "crul"`.
 - Links dynamically to `ext/libcurl-impersonate.so` with an rpath to that absolute directory. A binary moved to another machine needs the library on its loader path (`LD_LIBRARY_PATH` or system lib dir). Set `CRUL_RPATH` when building to replace that directory, e.g. `CRUL_RPATH='$ORIGIN/../lib/crul'`.
-- `packager.json` packages the `crul` program with the library in `lib/crul/` (`packager build . --output dist`).
+- `packager.json` packages the `crul` program with the library in `lib/crul/` (`packager build . --output dist`). `scripts/build-program.sh` builds that program for x86_64: it links OpenSSL, gc, PCRE2 and zlib statically from pinned sources (built into `static/`, git-ignored) and fails when the program needs another shared library or a glibc newer than 2.34.
 - libcurl-impersonate bundles BoringSSL with hidden symbols; it coexists with Crystal's OpenSSL.
 - Requires Crystal >= 1.23 (uses `Fiber::ExecutionContext::Isolated`). No `-Dpreview_mt` needed.
 

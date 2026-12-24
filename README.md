@@ -28,16 +28,18 @@ Run `shards install`. The postinstall script downloads the libcurl-impersonate r
 
 ### Command line only
 
-On x86_64 Linux, this installs the latest release of the `crul` program and the library it needs to `~/.local`:
+On x86_64 Linux with glibc 2.34 or newer (Debian 12, Ubuntu 22.04, RHEL 9), this installs the latest release of the `crul` program and the library it needs to `~/.local`:
 
 ```sh
 curl -fsSL https://github.com/shpeckman/crul/releases/latest/download/install.sh | sh
 ```
 
-End the command with `| sh -s -- --force` to upgrade, or `| sh -s -- --prefix DIRECTORY` to install elsewhere. The download works without a login only while the repository is public; otherwise use the GitHub CLI:
+End the command with `| sh -s -- --force` to upgrade, or `| sh -s -- --prefix DIRECTORY` to install elsewhere.
+
+HTTPS requests need the CA certificates of the system, usually the `ca-certificates` package. On RHEL and its relatives, name their location if requests fail with `error adding trust anchors`:
 
 ```sh
-gh release download -R shpeckman/crul -p '*.run' -O /tmp/crul.run && sh /tmp/crul.run --prefix ~/.local
+export SSL_CERT_FILE=/etc/pki/tls/certs/ca-bundle.crt
 ```
 
 `packager build . --output dist` builds archives and a `.run` installer of the `crul` program with [Packager](https://github.com/shpeckman/Packager). They contain the library, so the installed program does not need the shard:
