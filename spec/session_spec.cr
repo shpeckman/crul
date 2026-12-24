@@ -147,7 +147,14 @@ describe Crul::Session do
       Crul::Session.system_ca_bundle(nil, [bundle]).should eq bundle
       Crul::Session.system_ca_bundle(bundle, [__FILE__]).should be_nil
       Crul::Session.system_ca_bundle(missing, [missing]).should be_nil
+      Crul::Session.packaged_ca_bundle = bundle
+      Crul::Session.system_ca_bundle(missing, [missing]).should eq bundle
+      Crul::Session.system_ca_bundle(missing, [__FILE__]).should eq __FILE__
+      Crul::Session.system_ca_bundle(bundle, [missing]).should be_nil
+      Crul::Session.packaged_ca_bundle = missing
+      Crul::Session.system_ca_bundle(missing, [missing]).should be_nil
     ensure
+      Crul::Session.packaged_ca_bundle = nil
       File.delete(bundle)
     end
   end

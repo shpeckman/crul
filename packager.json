@@ -8,6 +8,7 @@
     "run"
   ],
   "platforms": [
+    "aarch64",
     "x86_64"
   ],
   "files": [
@@ -20,6 +21,10 @@
       {
         "source": "ext/libcurl-impersonate.so.4.8.0",
         "destination": "lib/crul/libcurl-impersonate.so.4"
+      },
+      {
+        "source": "static/cacert.pem",
+        "destination": "share/crul/cacert.pem"
       },
       {
         "source": "README.md",
