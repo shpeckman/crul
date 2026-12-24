@@ -84,3 +84,16 @@ module TestServer
     end
   end
 end
+
+# Returns curl options resolving *host* to the comma separated *addresses*, tried in order.
+def resolve(host : String, port : Int32, addresses : String)
+  {CurlImpersonate::Opt::RESOLVE => ["#{host}:#{port}:#{addresses}"]}
+end
+
+# Returns a port of 127.0.0.1 nothing listens on.
+def closed_port : Int32
+  server = TCPServer.new("127.0.0.1", 0)
+  server.local_address.port
+ensure
+  server.try &.close
+end

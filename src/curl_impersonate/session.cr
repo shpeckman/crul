@@ -36,11 +36,17 @@ module CurlImpersonate
     # of redirects and those of every address a host name resolves to; returning `false`
     # refuses the connection, and a request whose addresses are all refused raises
     # `BlockedAddressError`. With a proxy it sees the proxy's address. The session's requests
-    # share their connections, so the guard applies to the whole session. It runs on the
-    # transfer thread and must not block.
-    def initialize(*, max_clients : Int32? = nil, @guard : (Socket::IPAddress -> Bool)? = nil, **options)
+    # share their connections, so the guard applies to the whole session. It is called on a
+    # background thread, one call at a time, and must not block; an exception it raises fails
+    # the request.
+    #
+    # A session with a *guard* ignores the `cache` option and raises `InvalidURL` for URLs other
+    # than `http`, `https`, `ws` and `wss`. The connection to the `doh_url` resolver is not
+    # shown to the guard.
+    def initialize(*, max_clients : Int32? = nil, guard : (Socket::IPAddress -> Bool)? = nil, **options)
       raise ArgumentError.new("max_clients must be > 0") if max_clients && max_clients < 1
       @options, manual = Options::DEFAULTS.merge(Options.new(**options)).split_cookies
+      @guard = guard.try { |check| serialize(check) }
       @driver = Driver.new(share: true, max_connections: max_clients)
       @cookies = CookieJar.new(@driver, manual)
     end
@@ -90,12 +96,13 @@ module CurlImpersonate
       options = @options.merge(Options.new(**options))
       method = method.upcase
       target = resolve_url(url, options)
-      cache = options.cache
+      # Cached responses may come from addresses the guard refuses.
+      cache = options.cache unless @guard
       key = cache.key(method, target, payload.bytes) if cache && payload.cacheable? && cache.methods.includes?(method)
       if cache && key && (entry = cache.lookup(key))
         return cached(entry, options)
       end
-      response = with_retry(options, payload) { fetch(method, target, payload, options) }
+      response = with_retry(options, payload) { |deadline| fetch(method, target, payload, options, deadline) }
       cache.store(key, response) if cache && key
       response
     end
@@ -115,7 +122,7 @@ module CurlImpersonate
       options = @options.merge(Options.new(**options))
       method = method.upcase
       target = resolve_url(url, options)
-      response = with_retry(options, payload) { open_stream(method, target, payload, options) }
+      response = with_retry(options, payload) { |deadline| open_stream(method, target, payload, options, deadline) }
       begin
         yield response
       ensure
@@ -137,11 +144,12 @@ module CurlImpersonate
       raise ArgumentError.new("max_message_size must be > 0") if max_message_size < 1
       receive_retry = Retry.new(receive_retry) if receive_retry.is_a?(Int32)
       options = @options.merge(Options.new(**options))
+      deadline = deadline_for(options)
       curl = Curl.new
       begin
-        configure(curl, "GET", resolve_url(url, options), Payload.new(nil, nil, nil, nil), options, stream: true)
+        configure(curl, "GET", resolve_url(url, options), Payload.new(nil, nil, nil, nil), options, deadline, stream: true)
         @driver.exec { @cookies.seed(curl) }
-        socket = WebSocket.new(curl, max_message_size, autoclose, receive_retry)
+        socket = WebSocket.new(curl, max_message_size, autoclose, receive_retry, deadline)
       rescue ex
         curl.close
         raise ex
@@ -166,16 +174,33 @@ module CurlImpersonate
 
     private def with_retry(options : Options, payload : Payload, &)
       policy = options.retry || Retry.new(0)
+      deadline = deadline_for(options)
       attempt = 0
       loop do
         begin
-          return yield
+          return yield deadline
+        rescue ex : BlockedAddressError
+          raise ex
         rescue ex : RequestError
-          raise ex if attempt >= policy.count || !payload.rewind
+          raise ex if attempt >= policy.count
           attempt += 1
-          sleep policy.wait_before(attempt)
+          delay = policy.wait_before(attempt)
+          raise ex if deadline && Time.instant + delay >= deadline
+          raise ex unless payload.rewind
+          sleep delay
         end
       end
+    end
+
+    # When `max_time` runs out; it covers all attempts of a request. Zero means no limit.
+    private def deadline_for(options : Options) : Time::Instant?
+      options.max_time.try { |limit| Time.instant + limit if limit.positive? }
+    end
+
+    # Transfers and WebSocket handshakes run on different threads but share one guard.
+    private def serialize(guard : Socket::IPAddress -> Bool) : Socket::IPAddress -> Bool
+      lock = Mutex.new
+      ->(address : Socket::IPAddress) { lock.synchronize { guard.call(address) } }
     end
 
     private def cached(entry : Cache::Entry, options : Options) : Response
@@ -185,11 +210,11 @@ module CurlImpersonate
       response
     end
 
-    private def fetch(method : String, url : String, payload : Payload, options : Options) : Response
+    private def fetch(method : String, url : String, payload : Payload, options : Options, deadline : Time::Instant?) : Response
       curl = Curl.new
       upload = nil
       begin
-        upload = configure(curl, method, url, payload, options, stream: false)
+        upload = configure(curl, method, url, payload, options, deadline, stream: false)
         lines = [] of String
         body = IO::Memory.new
         curl.on_header { |bytes| lines << String.new(bytes) }
@@ -206,10 +231,10 @@ module CurlImpersonate
       end
     end
 
-    private def open_stream(method : String, url : String, payload : Payload, options : Options) : Response
+    private def open_stream(method : String, url : String, payload : Payload, options : Options, deadline : Time::Instant?) : Response
       curl = Curl.new
       upload = begin
-        configure(curl, method, url, payload, options, stream: true)
+        configure(curl, method, url, payload, options, deadline, stream: true)
       rescue ex
         curl.close
         raise ex
@@ -266,15 +291,20 @@ module CurlImpersonate
     end
 
     # Configures *curl* for a request; returns the upload stream of an `IO` body.
-    private def configure(curl : Curl, method : String, url : String, payload : Payload, options : Options, stream : Bool) : UploadStream?
+    private def configure(curl : Curl, method : String, url : String, payload : Payload, options : Options, deadline : Time::Instant?, stream : Bool) : UploadStream?
       curl.setopt(Opt::URL, url)
       upload = configure_body(curl, method, payload)
       begin
         curl.setopt(Opt::HTTPHEADER, header_lines(payload, options))
         curl.setopt(Opt::COOKIEFILE, "")
-        @guard.try { |guard| curl.guard_connections(&guard) }
+        if guard = @guard
+          # Other schemes, such as `file`, never reach the guard.
+          curl.setopt(Opt::PROTOCOLS_STR, "http,https,ws,wss")
+          # libcurl's own connection to the DoH server skips the guard but joins the pool.
+          curl.guard_connections(reused: !options.doh_url.nil?, &guard)
+        end
         @cookies.header(options.cookies).try { |value| curl.setopt(Opt::COOKIE, value) }
-        configure_transport(curl, options, stream)
+        configure_transport(curl, options, deadline, stream)
         configure_proxy(curl, url, options)
         configure_fingerprint(curl, options)
         options.curl_options.try &.each { |option, value| curl.setopt(option, value) }
@@ -344,21 +374,27 @@ module CurlImpersonate
       lines << "Expect:"
     end
 
-    private def configure_transport(curl : Curl, options : Options, stream : Bool) : Nil
+    private def configure_transport(curl : Curl, options : Options, deadline : Time::Instant?, stream : Bool) : Nil
       options.auth.try do |(user, password)|
         curl.setopt(Opt::USERNAME, user)
         curl.setopt(Opt::PASSWORD, password)
       end
+      total = 0_i64
       if timeout = options.timeout
         if stream
           curl.setopt(Opt::CONNECTTIMEOUT_MS, timeout.total_milliseconds.to_i64)
           curl.setopt(Opt::LOW_SPEED_LIMIT, 1)
           curl.setopt(Opt::LOW_SPEED_TIME, timeout.total_seconds.ceil.to_i64)
         else
-          curl.setopt(Opt::TIMEOUT_MS, timeout.total_milliseconds.to_i64)
+          total = timeout.total_milliseconds.to_i64
         end
       end
-      options.max_time.try { |limit| curl.setopt(Opt::TIMEOUT_MS, limit.total_milliseconds.to_i64) }
+      if deadline
+        # Zero would lift the limit.
+        remaining = {(deadline - Time.instant).total_milliseconds.ceil.to_i64, 1_i64}.max
+        total = total > 0 ? {total, remaining}.min : remaining
+      end
+      curl.setopt(Opt::TIMEOUT_MS, total)
       options.connect_timeout.try { |timeout| curl.setopt(Opt::CONNECTTIMEOUT_MS, timeout.total_milliseconds.to_i64) }
       follow = options.follow_redirects
       curl.setopt(Opt::FOLLOWLOCATION, follow.is_a?(Follow) ? follow.value : follow == true)

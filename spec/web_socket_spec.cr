@@ -71,6 +71,56 @@ describe CurlImpersonate::WebSocket do
       expect_raises(CurlImpersonate::WebSocketError) { session.websocket("ws://127.0.0.1:1/") }
     end
   end
+
+  it "limits the handshake with max_time" do
+    server = TCPServer.new("127.0.0.1", 0)
+    clients = [] of TCPSocket
+    spawn { while client = server.accept?
+      clients << client
+    end }
+    CurlImpersonate::Session.open do |session|
+      elapsed = Time.measure do
+        error = expect_raises(CurlImpersonate::WebSocketError) do
+          session.websocket("ws://127.0.0.1:#{server.local_address.port}/", max_time: 0.3.seconds)
+        end
+        error.cause.should be_a(CurlImpersonate::TimeoutError)
+      end
+      elapsed.should be_close(0.3.seconds, 0.5.seconds)
+    end
+  ensure
+    server.try &.close
+    clients.try &.each(&.close)
+  end
+
+  it "keeps working after max_time once open" do
+    CurlImpersonate::Session.open do |session|
+      socket = session.websocket(TestServer.ws_url, max_time: 0.5.seconds)
+      sleep 0.7.seconds
+      socket.send("late")
+      socket.receive(timeout: 5.seconds).should eq("echo:late")
+      socket.close
+    end
+  end
+
+  it "reports the address its session's guard refused" do
+    CurlImpersonate::Session.open(guard: ->(_address : Socket::IPAddress) { false }) do |session|
+      error = expect_raises(CurlImpersonate::WebSocketError, "Refused to connect to 127.0.0.1") do
+        session.websocket(TestServer.ws_url)
+      end
+      error.cause.should be_a(CurlImpersonate::BlockedAddressError)
+    end
+  end
+
+  it "fails the handshake when its session's guard raised" do
+    port = URI.parse(TestServer.address).port.not_nil!
+    guard = ->(address : Socket::IPAddress) { address.address == "127.0.0.2" ? raise("guard failed") : true }
+    CurlImpersonate::Session.open(guard: guard) do |session|
+      error = expect_raises(CurlImpersonate::WebSocketError, "guard failed") do
+        session.websocket("ws://ws-raising.test:#{port}/ws", curl_options: resolve("ws-raising.test", port, "127.0.0.2,127.0.0.1"))
+      end
+      error.cause.try(&.message).should eq("guard failed")
+    end
+  end
 end
 
 describe "CurlImpersonate::WebSocket messages" do

@@ -6,6 +6,13 @@ private def echo(response : CurlImpersonate::Response) : JSON::Any
   response.json
 end
 
+private def failure(&) : Exception?
+  yield
+  nil
+rescue ex
+  ex
+end
+
 describe CurlImpersonate::Session do
   session = CurlImpersonate::Session.new(impersonate: "chrome", base_url: TestServer.address)
 
@@ -253,6 +260,134 @@ describe "CurlImpersonate::Session options" do
   it "limits the whole request with max_time, also when streaming" do
     expect_raises(CurlImpersonate::TimeoutError) { session.get("/slow", max_time: 0.3.seconds) { } }
     expect_raises(CurlImpersonate::TimeoutError) { session.get("/slow", max_time: 0.3.seconds) }
+  end
+
+  it "applies the shorter of timeout and max_time" do
+    elapsed = Time.measure do
+      expect_raises(CurlImpersonate::TimeoutError) { session.get("/slow", timeout: 0.3.seconds, max_time: 10.seconds) }
+    end
+    elapsed.should be < 1.5.seconds
+  end
+
+  it "limits all attempts together with max_time" do
+    retry = CurlImpersonate::Retry.new(5, delay: 0.1.seconds)
+    elapsed = Time.measure do
+      expect_raises(CurlImpersonate::TimeoutError) { session.get("/slow", max_time: 0.5.seconds, retry: retry) }
+    end
+    elapsed.should be < 1.5.seconds
+  end
+
+  it "reports a failed connection to an allowed address as such" do
+    port = closed_port
+    guard = ->(address : Socket::IPAddress) { address.address != "127.0.0.2" }
+    CurlImpersonate::Session.open(guard: guard) do |guarded|
+      {"127.0.0.2,127.0.0.1", "127.0.0.1,127.0.0.2"}.each_with_index do |addresses, index|
+        host = "mixed#{index}.test"
+        error = expect_raises(CurlImpersonate::ConnectionError) do
+          guarded.get("http://#{host}:#{port}/", curl_options: resolve(host, port, addresses))
+        end
+        error.should_not be_a(CurlImpersonate::BlockedAddressError)
+      end
+    end
+  end
+
+  it "sends nothing once its guard raised" do
+    port = URI.parse(TestServer.address).port.not_nil!
+    guard = ->(address : Socket::IPAddress) { address.address == "127.0.0.2" ? raise("guard failed") : true }
+    hits = session.get("/count").body.to_i
+    CurlImpersonate::Session.open(guard: guard) do |guarded|
+      expect_raises(Exception, "guard failed") do
+        guarded.post("http://raising.test:#{port}/count", body: "x", curl_options: resolve("raising.test", port, "127.0.0.2,127.0.0.1"))
+      end
+    end
+    session.get("/count").body.to_i.should eq(hits + 1)
+  end
+
+  it "does not retry a connection its guard refused" do
+    calls = Atomic(Int32).new(0)
+    guard = ->(_address : Socket::IPAddress) { calls.add(1); false }
+    CurlImpersonate::Session.open(guard: guard, retry: CurlImpersonate::Retry.new(3, delay: 1.second)) do |guarded|
+      elapsed = Time.measure do
+        expect_raises(CurlImpersonate::BlockedAddressError) { guarded.get(TestServer.url("/echo")) }
+      end
+      elapsed.should be < 0.9.seconds
+    end
+    calls.get.should eq(1)
+  end
+
+  it "refuses URLs without a network connection when guarded" do
+    CurlImpersonate::Session.open(guard: ->(_address : Socket::IPAddress) { true }) do |guarded|
+      expect_raises(CurlImpersonate::InvalidURL) { guarded.get("file:///etc/hostname") }
+    end
+  end
+
+  it "bypasses the cache when guarded" do
+    path = File.tempname("curl_impersonate_guard")
+    cache = CurlImpersonate::FileCache.new(path, expires: 1.hour)
+    url = TestServer.url("/echo")
+    CurlImpersonate::Session.open(cache: cache, &.get(url))
+    CurlImpersonate::Session.open(cache: cache, guard: ->(_address : Socket::IPAddress) { false }) do |guarded|
+      expect_raises(CurlImpersonate::BlockedAddressError) { guarded.get(url) }
+    end
+  ensure
+    FileUtils.rm_rf(path) if path
+  end
+
+  it "checks reused connections only with doh_url" do
+    allow = Atomic(Int32).new(1)
+    guard = ->(_address : Socket::IPAddress) { allow.get == 1 }
+    url = TestServer.url("/echo")
+    CurlImpersonate::Session.open(guard: guard) do |guarded|
+      guarded.get(url)
+      allow.set(0)
+      guarded.get(url).status_code.should eq(200)
+      expect_raises(CurlImpersonate::BlockedAddressError, "Refused to connect to 127.0.0.1") do
+        guarded.get(url, doh_url: "https://127.0.0.1:1/dns-query")
+      end
+    end
+  end
+
+  it "calls its guard from one thread at a time" do
+    active = Atomic(Int32).new(0)
+    calls = Atomic(Int32).new(0)
+    overlaps = Atomic(Int32).new(0)
+    guard = ->(_address : Socket::IPAddress) do
+      calls.add(1)
+      overlaps.add(1) if active.add(1) > 0
+      sleep 100.milliseconds
+      active.sub(1)
+      true
+    end
+    CurlImpersonate::Session.open(guard: guard) do |guarded|
+      done = Channel(Exception?).new(2)
+      # Each handshake runs on its WebSocket's own thread.
+      2.times { spawn { done.send(failure { guarded.websocket(TestServer.ws_url).close }) } }
+      2.times { done.receive.should be_nil }
+    end
+    calls.get.should eq(2)
+    overlaps.get.should eq(0)
+  end
+
+  it "keeps the guide's internet guard to public addresses" do
+    # Same proc as in guides/requests.md.
+    internet = ->(address : Socket::IPAddress) do
+      if v6 = Socket::IPAddress.parse_v6_fields?(address.address)
+        v6[0] & 0xe000 == 0x2000
+      elsif v4 = Socket::IPAddress.parse_v4_fields?(address.address)
+        shared = v4[0] == 100 && v4[1] & 0xc0 == 64
+        !shared && 0 < v4[0] < 224 && !address.loopback? && !address.private? && !address.link_local?
+      else
+        false
+      end
+    end
+    %w[0.0.0.0 0.1.2.3 127.0.0.1 10.0.0.1 172.16.0.1 192.168.0.1 169.254.169.254 100.64.0.1 100.127.255.255
+      224.0.0.1 255.255.255.255 :: ::1 ::127.0.0.1 ::ffff:127.0.0.1 ::ffff:10.0.0.1 ::ffff:169.254.169.254
+      64:ff9b::a00:1 fc00::1 fd00::1 fe80::1 fec0::1 ff02::1].each do |text|
+      {text, internet.call(Socket::IPAddress.new(text, 80))}.should eq({text, false})
+    end
+    %w[93.184.216.34 100.63.0.1 100.128.0.1 2606:4700::1111].each do |text|
+      {text, internet.call(Socket::IPAddress.new(text, 80))}.should eq({text, true})
+    end
   end
 
   it "limits concurrent connections" do
