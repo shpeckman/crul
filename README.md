@@ -26,6 +26,14 @@ dependencies:
 
 Run `shards install`. The postinstall script downloads the libcurl-impersonate release that matches the shard into `ext/`; `curl` or `wget` and `tar` must be available. Binaries link against that library through an rpath, so keep the `lib/crul/ext` directory next to the project or install the library on the system path.
 
+### Command line only
+
+`packager build . --output dist` builds archives and a `.run` installer of the `crul` program with [Packager](https://github.com/shpeckman/Packager). They contain the library, so the installed program does not need the shard:
+
+```sh
+sh dist/crul-*.run --prefix ~/.local
+```
+
 ## Usage
 
 ```crystal

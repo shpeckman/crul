@@ -1,0 +1,102 @@
+{
+  "name": "crul",
+  "version": "0.3.0",
+  "formats": [
+    "tar.gz",
+    "zip",
+    "run"
+  ],
+  "files": [
+    "bin/crul"
+  ],
+  "entrypoint": "bin/crul",
+  "dependencies": {
+    "bundle": true,
+    "files": [
+      {
+        "source": "ext/libcurl-impersonate.so.4.8.0",
+        "destination": "lib/crul/libcurl-impersonate.so.4"
+      },
+      {
+        "source": "README.md",
+        "destination": "share/doc/crul/README.md"
+      },
+      {
+        "source": "LICENSE",
+        "destination": "share/doc/crul/LICENSE"
+      },
+      {
+        "source": "ext/LICENSE",
+        "destination": "share/doc/crul/licenses/LICENSE"
+      },
+      {
+        "source": "ext/LICENSE_BORINGSSL",
+        "destination": "share/doc/crul/licenses/LICENSE_BORINGSSL"
+      },
+      {
+        "source": "ext/LICENSE_BROTLI",
+        "destination": "share/doc/crul/licenses/LICENSE_BROTLI"
+      },
+      {
+        "source": "ext/LICENSE_CARES",
+        "destination": "share/doc/crul/licenses/LICENSE_CARES"
+      },
+      {
+        "source": "ext/LICENSE_CURL",
+        "destination": "share/doc/crul/licenses/LICENSE_CURL"
+      },
+      {
+        "source": "ext/LICENSE_LIBIDN2_GPL2",
+        "destination": "share/doc/crul/licenses/LICENSE_LIBIDN2_GPL2"
+      },
+      {
+        "source": "ext/LICENSE_LIBIDN2_GPL3",
+        "destination": "share/doc/crul/licenses/LICENSE_LIBIDN2_GPL3"
+      },
+      {
+        "source": "ext/LICENSE_LIBIDN2_LGPL3",
+        "destination": "share/doc/crul/licenses/LICENSE_LIBIDN2_LGPL3"
+      },
+      {
+        "source": "ext/LICENSE_LIBIDN2_UNICODE",
+        "destination": "share/doc/crul/licenses/LICENSE_LIBIDN2_UNICODE"
+      },
+      {
+        "source": "ext/LICENSE_NGHTTP2",
+        "destination": "share/doc/crul/licenses/LICENSE_NGHTTP2"
+      },
+      {
+        "source": "ext/LICENSE_NGHTTP3",
+        "destination": "share/doc/crul/licenses/LICENSE_NGHTTP3"
+      },
+      {
+        "source": "ext/LICENSE_NGTCP2",
+        "destination": "share/doc/crul/licenses/LICENSE_NGTCP2"
+      },
+      {
+        "source": "ext/LICENSE_ZLIB",
+        "destination": "share/doc/crul/licenses/LICENSE_ZLIB"
+      },
+      {
+        "source": "ext/LICENSE_ZSTD",
+        "destination": "share/doc/crul/licenses/LICENSE_ZSTD"
+      }
+    ]
+  },
+  "actions": {
+    "pre-packaging": [
+      [
+        "sh",
+        "scripts/install.sh"
+      ],
+      [
+        "env",
+        "CRUL_RPATH=$ORIGIN/../lib/crul:$ORIGIN/../ext",
+        "shards",
+        "build",
+        "--release",
+        "--no-debug"
+      ]
+    ]
+  }
+}
