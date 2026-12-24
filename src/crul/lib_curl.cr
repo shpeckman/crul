@@ -2,7 +2,8 @@ module Crul
   # :nodoc:
   # Bindings to the libcurl-impersonate shared library that `scripts/install.sh` puts in ext/.
   # The shared library hides its BoringSSL symbols, so it coexists with Crystal's OpenSSL.
-  @[Link(ldflags: "-L#{__DIR__}/../../ext -lcurl-impersonate -Wl,-rpath,#{__DIR__}/../../ext")]
+  # `CRUL_RPATH` sets where a packaged program looks for the library, such as `$ORIGIN/../lib/crul`.
+  @[Link(ldflags: "-L#{__DIR__}/../../ext -lcurl-impersonate -Wl,-rpath,\"${CRUL_RPATH:-#{__DIR__}/../../ext}\"")]
   lib LibCurl
     alias CURL = Void*
     alias CURLM = Void*
