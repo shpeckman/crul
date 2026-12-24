@@ -1,6 +1,7 @@
 #!/bin/sh
 # Downloads the prebuilt libcurl-impersonate release into ext/ and checks its SHA-256.
-# Runs as the shard's postinstall step; safe to run again.
+# Runs as the shard's postinstall step; safe to run again. $PACKAGER_PLATFORM selects the library
+# of another architecture.
 set -eu
 
 # A new version needs new checksums in the table below.
@@ -9,10 +10,6 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DEST="$ROOT/ext"
 STAMP="$DEST/VERSION"
 
-if [ -f "$STAMP" ] && [ "$(cat "$STAMP")" = "$VERSION" ] && [ -e "$DEST/libcurl-impersonate.so" ]; then
-  exit 0
-fi
-
 fail() {
   echo "crul: $*" >&2
   exit 1
@@ -20,14 +17,15 @@ fail() {
 
 [ "$(uname -s)" = "Linux" ] || fail "unsupported OS $(uname -s); only Linux is supported"
 
-case "$(uname -m)" in
+machine="${PACKAGER_PLATFORM:-$(uname -m)}"
+case "$machine" in
   x86_64 | amd64) arch="x86_64" ;;
   i386 | i686) arch="i386" ;;
   aarch64 | arm64) arch="aarch64" ;;
   armv6l | armv7l) arch="arm" ;;
   riscv64) arch="riscv64" ;;
   loongarch64) arch="loongarch64" ;;
-  *) fail "unsupported architecture $(uname -m)" ;;
+  *) fail "unsupported architecture $machine" ;;
 esac
 
 if [ "$arch" = "arm" ]; then
@@ -36,6 +34,11 @@ elif ls /lib/ld-musl-* > /dev/null 2>&1; then
   libc="musl"
 else
   libc="gnu"
+fi
+
+stamp="$VERSION $arch-$libc"
+if [ -f "$STAMP" ] && [ "$(cat "$STAMP")" = "$stamp" ] && [ -e "$DEST/libcurl-impersonate.so" ]; then
+  exit 0
 fi
 
 case "$arch-$libc" in
@@ -79,4 +82,4 @@ rm -rf "$DEST"
 mkdir -p "$DEST"
 tar -xzf "$tmp/$archive" -C "$DEST" || fail "cannot extract $archive"
 [ -e "$DEST/libcurl-impersonate.so" ] || fail "$archive has no libcurl-impersonate.so"
-echo "$VERSION" > "$STAMP"
+echo "$stamp" > "$STAMP"

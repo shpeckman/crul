@@ -1,0 +1,36 @@
+name: Sources
+
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GITHUB_TOKEN: ${{ github.token }}
+      TITLE: Bundled libraries are outdated
+    steps:
+      - uses: actions/checkout@v4
+      - name: Open an issue when a pinned source is outdated
+        run: |
+          status=0
+          report="$(python3 scripts/update-sources.py --check)" || status=$?
+          echo "$report"
+          [ "$status" -ne 0 ] || exit 0
+          [ "$status" -eq 1 ] || exit "$status"
+          body="$(printf '%s\n\nRun `scripts/update-sources.py`, test, and release crul.' "$report")"
+          number="$(gh issue list --state open --limit 200 --json number,title \
+            --jq 'map(select(.title == env.TITLE))[0].number // empty')"
+          if [ -n "$number" ]; then
+            gh issue edit "$number" --body "$body"
+          else
+            gh issue create --title "$TITLE" --body "$body"
+          fi

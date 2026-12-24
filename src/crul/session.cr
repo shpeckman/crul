@@ -455,10 +455,15 @@ module Crul
     }
 
     # :nodoc:
-    # Returns the first of *candidates* that exists, or `nil` when the *default* of libcurl does.
+    # The CA bundle shipped with the packaged program, for systems that have none.
+    class_property packaged_ca_bundle : String?
+
+    # :nodoc:
+    # Returns the first of *candidates* that exists, else the packaged bundle, or `nil` when the
+    # *default* of libcurl exists.
     def self.system_ca_bundle(default : String?, candidates : Enumerable(String) = SYSTEM_CA_BUNDLES) : String?
       return if default && File.file?(default)
-      candidates.find { |path| File.file?(path) }
+      candidates.find { |path| File.file?(path) } || packaged_ca_bundle.try { |path| path if File.file?(path) }
     end
 
     private DEBUG_PREFIXES = {

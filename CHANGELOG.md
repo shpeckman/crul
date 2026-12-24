@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.7.0] - 2026-12-24
+
+### Added
+
+- support ARM64 and glibc 2.17 in the packaged program
+
 ## [0.6.0] - 2026-12-24
 
 ### Added
