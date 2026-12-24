@@ -47,7 +47,7 @@ ws = session.websocket(url, autoclose: false, receive_retry: CurlImpersonate::Re
 
 ## Errors
 
-- `WebSocketError`: the handshake failed, or a message exceeded `max_message_size`.
+- `WebSocketError`: the handshake failed, or a message exceeded `max_message_size`. After a failed handshake `#cause` holds the reason, such as `BlockedAddressError` or `TimeoutError`; `max_time` limits the handshake.
 - `WebSocketClosed`: `send` after close, or the peer dropped the connection without a close frame.
 - `WebSocketTimeout`: `receive(timeout:)` got no message in time.
 

@@ -8,8 +8,9 @@ module CurlImpersonate
   #
   # A request whose method is in `#methods` is answered from the cache while a stored response
   # for the same method, URL and body is younger than `#expires`; otherwise it is sent and a
-  # 2xx or 3xx response is stored. Streamed requests and requests with an `IO` or multipart
-  # body bypass the cache. Query parameters named in `#ignored_params` do not tell URLs apart.
+  # 2xx or 3xx response is stored. Streamed requests, requests with an `IO` or multipart
+  # body and all requests of a `Session` with a *guard* bypass the cache. Query parameters named
+  # in `#ignored_params` do not tell URLs apart.
   #
   # Subclasses store entries by key; `FileCache` keeps them in files.
   #

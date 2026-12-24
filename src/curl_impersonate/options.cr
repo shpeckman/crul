@@ -29,7 +29,8 @@ module CurlImpersonate
   #
   # The wait before retry *n* is `#delay` × *n* with `Backoff::Linear` or `#delay` × 2^(*n*-1)
   # with `Backoff::Exponential`, plus a random duration up to `#jitter`. Only requests that raise
-  # `RequestError` are retried; this includes `HTTPError` from the `raise_for_status:` option.
+  # `RequestError` are retried; this includes `HTTPError` from the `raise_for_status:` option
+  # but not `BlockedAddressError`. The `max_time:` option limits all attempts and waits together.
   struct Retry
     enum Backoff
       Linear
