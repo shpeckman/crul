@@ -351,6 +351,19 @@ describe "CurlImpersonate::Session options" do
     end
   end
 
+  it "raises what its guard raises for a reused connection and stays usable" do
+    fail = Atomic(Int32).new(0)
+    guard = ->(_address : Socket::IPAddress) { fail.get == 0 || raise IndexError.new("guard failed") }
+    url = TestServer.url("/count")
+    CurlImpersonate::Session.open(guard: guard) do |guarded|
+      hits = guarded.get(url).body.to_i
+      fail.set(1)
+      expect_raises(IndexError, "guard failed") { guarded.get(url) }
+      fail.set(0)
+      guarded.get(url).body.to_i.should eq(hits + 1)
+    end
+  end
+
   it "calls its guard from one thread at a time" do
     active = Atomic(Int32).new(0)
     calls = Atomic(Int32).new(0)

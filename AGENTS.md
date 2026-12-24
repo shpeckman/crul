@@ -73,7 +73,7 @@ s.websocket(url).receive(timeout: 5.seconds) # => String | Bytes | Nil (nil once
 
 ## Gotchas
 
-- Default `timeout` is 30 s for the whole transfer; streamed responses use it as connect timeout and maximum stall instead. `max_time:` limits the whole request in both cases (also a streamed body read slowly), all `retry` attempts and delays together, and a WebSocket's handshake; the shorter of `timeout` and `max_time` wins. Zero `max_time` means no limit; negative raises `TimeoutError` at once.
+- Default `timeout` is 30 s for the whole transfer; streamed responses use it as connect timeout and maximum stall instead. `max_time:` limits the whole request in both cases (also a streamed body read slowly), all `retry` attempts and delays together, and a WebSocket's handshake; the shorter of `timeout` and `max_time` wins. Zero `max_time` means no limit; negative fails at once with `TimeoutError` (WebSockets: `WebSocketError` with that `cause`).
 - `Accept-Encoding: gzip, deflate, br, zstd` is sent and bodies are decoded transparently, except when impersonating a `Fingerprint` whose headers lack Accept-Encoding.
 - Header with empty value sends an empty header (`Name;`); user headers replace impersonated defaults of the same name.
 - Each `Session` owns one background thread; each `WebSocket` owns another. Close them.
