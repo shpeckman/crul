@@ -1,6 +1,6 @@
 {
   "name": "crul",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "repository": "shpeckman/crul",
   "formats": [
     "tar.gz",
@@ -84,6 +84,22 @@
       {
         "source": "ext/LICENSE_ZSTD",
         "destination": "share/doc/crul/licenses/LICENSE_ZSTD"
+      },
+      {
+        "source": "static/licenses/LICENSE_GC",
+        "destination": "share/doc/crul/licenses/LICENSE_GC"
+      },
+      {
+        "source": "static/licenses/LICENSE_OPENSSL",
+        "destination": "share/doc/crul/licenses/LICENSE_OPENSSL"
+      },
+      {
+        "source": "static/licenses/LICENSE_PCRE2",
+        "destination": "share/doc/crul/licenses/LICENSE_PCRE2"
+      },
+      {
+        "source": "static/licenses/LICENSE_ZLIB",
+        "destination": "share/doc/crul/licenses/LICENSE_ZLIB_PROGRAM"
       }
     ]
   },
@@ -94,12 +110,8 @@
         "scripts/install.sh"
       ],
       [
-        "env",
-        "CRUL_RPATH=$ORIGIN/../lib/crul:$ORIGIN/../ext",
-        "shards",
-        "build",
-        "--release",
-        "--no-debug"
+        "sh",
+        "scripts/build-program.sh"
       ]
     ]
   }

@@ -138,6 +138,20 @@ describe Crul::Session do
     end
   end
 
+  it "looks for the CA bundle of the system when the default is missing" do
+    bundle = File.tempname("crul-ca", ".pem")
+    missing = "#{bundle}.missing"
+    File.write(bundle, "")
+    begin
+      Crul::Session.system_ca_bundle(missing, [missing, bundle]).should eq bundle
+      Crul::Session.system_ca_bundle(nil, [bundle]).should eq bundle
+      Crul::Session.system_ca_bundle(bundle, [__FILE__]).should be_nil
+      Crul::Session.system_ca_bundle(missing, [missing]).should be_nil
+    ensure
+      File.delete(bundle)
+    end
+  end
+
   it "keeps idle connections alive" do
     Crul::Session.open(base_url: TestServer.address) do |own|
       own.get("/echo")

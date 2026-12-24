@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.6.0] - 2026-12-24
+
+### Added
+
+- run the program on common Linux distributions
+
 ## [0.5.0] - 2026-12-24
 
 ### Added
